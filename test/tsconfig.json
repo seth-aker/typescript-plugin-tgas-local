@@ -1,0 +1,18 @@
+{
+  // Type-checks the tests. The tests are not part of the published build.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "noEmit": true,
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "declarationDir": null,
+    "outDir": null,
+    "tsBuildInfoFile": null
+  },
+  "include": ["./**/*.ts", "../src"],
+  // Fixtures are GAS files to be read by the plugin. They clash with each other as globals.
+  "exclude": ["./fixtures"]
+}

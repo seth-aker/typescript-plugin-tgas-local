@@ -2,5 +2,7 @@ packages:
   - .
   - sample
 
-onlyBuiltDependencies:
-  - esbuild
+nodeLinker: hoisted
+
+allowBuilds:
+  esbuild: true
