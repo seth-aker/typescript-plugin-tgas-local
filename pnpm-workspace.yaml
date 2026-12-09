@@ -6,3 +6,7 @@ nodeLinker: hoisted
 
 allowBuilds:
   esbuild: true
+
+# TEMPORARY: uses the local checkout until tgas-local 3.0.0 is published. Remove this, then run pnpm install.
+overrides:
+  tgas-local: link:../tgas-local

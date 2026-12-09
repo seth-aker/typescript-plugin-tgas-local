@@ -1,10 +1,10 @@
 {
   "name": "typescript-plugin-tgas-local",
-  "version": "0.0.3",
+  "version": "1.0.0",
   "description": "A typescript plugin to enable typescript autocompletion and typechecking for tgas-local.",
   "main": "lib/index.js",
   "scripts": {
-    "clean": "rimraf --glob ./lib/**/* ./tsconfig.tsbuildinfo",
+    "clean": "rimraf ./lib ./tsconfig.tsbuildinfo",
     "build": "pnpm run clean && tsc",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -29,14 +29,15 @@
   "license": "MIT",
   "packageManager": "pnpm@12.28.0",
   "peerDependencies": {
-    "tgas-local": "^2.0.0",
+    "tgas-local": "^3.0.0",
     "typescript": ">=6.0.0 <6.1.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
     "rimraf": "^6.1.4",
-    "tgas-local": "^2.0.0",
+    "tgas-local": "^3.0.0",
     "typescript": "~6.0.3",
+    "typescript-plugin-tgas-local": "workspace:*",
     "vitest": "^5.1.2"
   }
 }

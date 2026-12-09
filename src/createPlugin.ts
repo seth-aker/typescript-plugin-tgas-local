@@ -1,24 +1,35 @@
 import path from "node:path"
-import fs from 'node:fs'
-import * as ts from "typescript/lib/tsserverlibrary"
+import type * as ts from "typescript/lib/tsserverlibrary"
 import { VirtualDTSFileManager } from "./virtualDTS"
 import { Logger } from "./logger"
+import { watchDirectory } from "./watcher"
 
 const VIRTUAL_FILE_NAME = '__tgas-virtual.d.ts'
-const DEBOUNCE_MS = 500
+
+function getGasDirectory(config: Record<string, unknown>, projectDir: string): string | undefined {
+  // "apps_script_directory" is the older spelling, kept so that existing configs still work.
+  const directory = config["apps-script-directory"] ?? config.apps_script_directory
+  if(typeof directory !== "string" || directory.length === 0) return undefined
+  return path.resolve(projectDir, directory)
+}
+
 export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
   return function init(modules: {typescript: typeof ts}) {
-    const { typescript: _ts } = modules
+    // Using the TypeScript that is running the plugin means that it matches, whichever version that is.
+    const { typescript: ts } = modules
     // getExternalFiles has no access to the plugin config, so remember which projects were set up.
     const enabledProjects = new WeakSet<ts.server.Project>()
+
+    function getVirtualFilePath(project: ts.server.Project) {
+      return ts.server.toNormalizedPath(path.resolve(project.getCurrentDirectory(), VIRTUAL_FILE_NAME))
+    }
     const plugin: ts.server.PluginModule = {
       create(info) {
         const logger = new Logger(info.project.projectService.logger)
         logger.info("Plugin initializing!")
         const { project, languageService, languageServiceHost, config } = info;
-        // "apps_script_directory" is the older spelling, kept so that existing configs still work.
-        const appsScriptDirectory: unknown = config["apps-script-directory"] ?? config.apps_script_directory
-        if(typeof appsScriptDirectory !== "string" || appsScriptDirectory.length === 0) {
+        const gasDir = getGasDirectory(config, project.getCurrentDirectory())
+        if(!gasDir) {
           logger.info(`Plugin disabled: set "apps-script-directory" in the plugin's tsconfig.json entry to the path of your GAS files.`)
           return languageService
         }
@@ -32,10 +43,9 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
           // @ts-expect-error 
           proxy[key] = (...args: Array<{}>) => x.apply(languageService, args)
         }
-        // logger.info(`config: ${JSON.stringify(config)}`)
-        const gasDir = path.join(project.getCurrentDirectory(), appsScriptDirectory)
-        const virtualDTSFilePath = ts.server.toNormalizedPath(path.join(project.getCurrentDirectory(), VIRTUAL_FILE_NAME))
-        const virtualFileManager = new VirtualDTSFileManager(compilerOptions, gasDir, virtualDTSFilePath, logger)
+        const virtualDTSFilePath = getVirtualFilePath(project)
+        const virtualFileManager = new VirtualDTSFileManager(ts, compilerOptions, gasDir, logger)
+        const isVirtualFile = (fileName: string) => ts.server.toNormalizedPath(fileName) === virtualDTSFilePath
         
         const origGetScriptSnapshot = languageServiceHost.getScriptSnapshot.bind(languageServiceHost);
         const origReadFile = languageServiceHost.readFile.bind(languageServiceHost);
@@ -44,75 +54,44 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
         const origGetScriptFileNames = languageServiceHost.getScriptFileNames.bind(languageServiceHost)
 
         languageServiceHost.getScriptSnapshot = (fileName) => {
-          if(ts.server.toNormalizedPath(fileName) === virtualDTSFilePath) {
-            logger.info(`getScriptSnapshot: matched fileName: ${fileName} to virtualFileName: ${virtualDTSFilePath}`)
-            return virtualFileManager.getScriptSnapshot()
-          } 
-          return origGetScriptSnapshot(fileName)
+          return isVirtualFile(fileName) ? virtualFileManager.getScriptSnapshot() : origGetScriptSnapshot(fileName)
         }
         languageServiceHost.readFile = (fileName) => {
-          if(ts.server.toNormalizedPath(fileName) === virtualDTSFilePath) {
-            logger.info(`readFile: matched fileName: ${fileName} to virtualFileName: ${virtualDTSFilePath}`)
-            return virtualFileManager.getVirtualDTSFileContents()
-          } 
-          return origReadFile(fileName)
+          return isVirtualFile(fileName) ? virtualFileManager.getVirtualDTSFileContents() : origReadFile(fileName)
         }
         languageServiceHost.fileExists = (fileName: string) => {
-          if(ts.server.toNormalizedPath(fileName) === virtualDTSFilePath) {
-            logger.info(`fileExists matched, returning true, file: ${ts.server.toNormalizedPath(fileName)}, virtual: ${virtualDTSFilePath}`)
-            return true
-          } else {
-            return origFileExists(fileName)
-          }
+          return isVirtualFile(fileName) || origFileExists(fileName)
         }
         languageServiceHost.getScriptVersion = (fileName) => {
-          if(ts.server.toNormalizedPath(fileName) === virtualDTSFilePath) {
-            const version = virtualFileManager.getVirtualFileVersion()
-            logger.info(`sending script version for virtualDTSFile: ${version}`)
-            return version
-          }
-          return origGetScriptVersion(fileName)
+          return isVirtualFile(fileName) ? virtualFileManager.getVirtualFileVersion() : origGetScriptVersion(fileName)
         }
         languageServiceHost.getScriptFileNames = () => {
           const fileNames = origGetScriptFileNames()
-          if(!fileNames.map(fileName => ts.server.toNormalizedPath(fileName)).includes(virtualDTSFilePath)) {
-            logger.info(`virtualFile added to getScriptFileNames`)
-            fileNames.push(virtualDTSFilePath)
+          return fileNames.some(isVirtualFile) ? fileNames : [...fileNames, virtualDTSFilePath]
+        }
+
+        const watcher = watchDirectory(gasDir, () => {
+          logger.info('Reloading project...')
+          virtualFileManager.updateFile()
+          const scriptInfo = project.projectService.getScriptInfo(virtualDTSFilePath)
+          if(scriptInfo) {
+            logger.info(`Reloading script: ${scriptInfo.fileName}`)
+            scriptInfo.reloadFromFile()
           }
-          return fileNames
-        }
+          logger.info('Project reloaded')
+        }, logger)
 
-        let debounceTimer: NodeJS.Timeout | null = null
-        try {
-          fs.watch(gasDir, { recursive: true }, (eventType, fileName) => {
-            if(!fileName) return
-            
-            logger.info(`Change detected in ${gasDir}: ${eventType} on ${fileName}`)
-            if(debounceTimer) {
-              clearTimeout(debounceTimer)
-            }
-            debounceTimer = setTimeout(() => {
-              logger.info('Reloading project...')
-              virtualFileManager.updateFile()
-              const scriptInfo = project.projectService.getScriptInfo(virtualDTSFilePath)
-              if(scriptInfo) {
-                logger.info(`Reloading script: ${scriptInfo.fileName}`)
-                scriptInfo.reloadFromFile()
-              }
-              logger.info('Project reloaded')
-            }, DEBOUNCE_MS)  
-          })  
-        } catch (err: any) {
-          logger.info(`Failed to start file watcher on ${gasDir}: ${err.message}`);
+        // tsserver calls this when it closes the project.
+        proxy.dispose = () => {
+          watcher.dispose()
+          languageService.dispose()
         }
-
         return proxy
       },
       getExternalFiles(project: ts.server.Project) {
         if(!enabledProjects.has(project)) return []
 
-        const virtualDTSFile = ts.server.toNormalizedPath(path.resolve(project.getCurrentDirectory(), VIRTUAL_FILE_NAME))
-        
+        const virtualDTSFile = getVirtualFilePath(project)
         loadFile(project, virtualDTSFile)
 
         return [virtualDTSFile]

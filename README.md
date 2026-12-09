@@ -17,7 +17,7 @@ pnpm install -D typescript-plugin-tgas-local tgas-local @types/google-apps-scrip
   "plugins": [
     {
       "name": "typescript-plugin-tgas-local",
-      "apps-script-directory": "./RELATIVE_PATH_TO_YOUR_GAS_FILES"
+      "apps-script-directory": "./PATH_TO_YOUR_GAS_FILES"
     }
   ]
 }
@@ -40,10 +40,32 @@ gLib.UrlFetchApp.fetch  // ok: mocked above
 gLib.Logger.log('hi')   // ok: provided by tgas-local
 gLib.SpreadsheetApp     // error: not mocked, so it is undefined at runtime
 ```
+A mock can only have properties that the real service has, so a misspelled name is a type error. To mock something else, such as a library your project uses, add it to `IGlobalMocksObject`:
+```ts
+declare module 'tgas-local' {
+  interface IGlobalMocksObject {
+    MyLibrary?: { doSomething: () => string }
+  }
+}
+```
 If you keep your mocks in a variable, use `satisfies IGlobalMocksObject` rather than a type annotation. An annotation tells TypeScript that every service is optional, so each one has to be checked for `undefined` before use.
+
+## Using your GAS files in tests
+Your `tsconfig.json` needs to include your GAS files. This is the default if it has no `include` field. If they are left out, anything using your own types or classes silently acts as `any`, with no error in your editor.
+
+This means TypeScript also sees your GAS code as globals in your test files, so it can't warn you about calling it directly. Those calls will throw when your tests run, so always call your GAS code through the object `gasRequire()` returns:
+```ts
+const gLib = gasRequire('./gas_files')
+
+gLib.myGasFunction()  // ok
+myGasFunction()       // no type error, but throws a ReferenceError when the test runs
+```
 
 ## How it works
 Essentially, the plugin searches your files for the `gasRequire()` function from tgas-local package. Once it finds that, it generates a type file (.d.ts) based on the top level declarations inside of your GAS files. It then applies those types, along with the mocks you pass in, as the return object of `gasRequire()`
+
+## Contributing
+This repo is a pnpm workspace, so you need [pnpm](https://pnpm.io) to work on it. After changing the plugin, run `pnpm build` and restart the TS server to see the change in `sample`.
 
 ## Links
 [tgas-local](https://github.com/seth-aker/tgas-local): Run and test GAS code locally with typescript.

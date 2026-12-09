@@ -93,7 +93,7 @@ export function createTestLogger(): { logger: Logger, messages: string[] } {
 /** Runs the plugin's generator over a directory of GAS files. */
 export function generateVirtualFile(gasDir: string, compilerOptions: ts.CompilerOptions = DEFAULT_COMPILER_OPTIONS) {
   const { logger, messages } = createTestLogger()
-  const manager = new VirtualDTSFileManager(compilerOptions, gasDir, VIRTUAL_FILE_PATH, logger)
+  const manager = new VirtualDTSFileManager(ts, compilerOptions, gasDir, logger)
   return { contents: manager.getVirtualDTSFileContents(), manager, messages }
 }
 
@@ -123,6 +123,8 @@ export interface CompileResult {
    * Check virtualDiagnostics as well: a correct-looking string doesn't show that the type works.
    */
   typeOf(member: string): string | undefined
+  /** The documentation an editor would show for a member of `gLib`, including its tags. */
+  documentationOf(member: string): string
 }
 
 function listGasFiles(dir: string): string[] {
@@ -164,7 +166,17 @@ export function compileVirtualFile(contents: string, options: CompileOptions = {
     members: gLibType ? checker.getPropertiesOfType(gLibType).map(symbol => symbol.name) : [],
     typeOf(member) {
       const symbol = gLibType && checker.getPropertyOfType(gLibType, member)
-      return symbol && print(checker.getTypeOfSymbolAtLocation(symbol, consumerFile))
+      return symbol && checker.typeToString(
+        checker.getTypeOfSymbolAtLocation(symbol, consumerFile),
+        undefined,
+        ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseFullyQualifiedType,
+      )
+    },
+    documentationOf(member) {
+      const symbol = gLibType && checker.getPropertyOfType(gLibType, member)
+      if (!symbol) return ''
+      const tags = symbol.getJsDocTags(checker).map(tag => `@${tag.name} ${ts.displayPartsToString(tag.text)}`)
+      return [ts.displayPartsToString(symbol.getDocumentationComment(checker)), ...tags].join('\n').trim()
     },
   }
 }

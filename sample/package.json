@@ -12,7 +12,7 @@
   "dependencies": {
     "@types/google-apps-script": "^2.0.18",
     "@types/node": "^24.19.4",
-    "tgas-local": "^2.0.0",
+    "tgas-local": "^3.0.0",
     "typescript": "~6.0.3",
     "typescript-plugin-tgas-local": "workspace:*",
     "vitest": "^5.1.2"
