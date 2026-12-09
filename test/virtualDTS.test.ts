@@ -1,486 +1,624 @@
-import fs from 'node:fs'
-import path from 'node:path'
-import * as ts from 'typescript/lib/tsserverlibrary'
-import { describe, expect, test } from 'vitest'
-import { createGasProject, fixturePath, listFixtures } from './helpers/gasProject'
-import { type CompileOptions, compileVirtualFile, DEFAULT_COMPILER_OPTIONS, generateVirtualFile } from './helpers/virtualFile'
+import fs from "node:fs";
+import path from "node:path";
+import * as ts from "typescript/lib/tsserverlibrary";
+import { describe, expect, test } from "vitest";
+import {
+  createGasProject,
+  fixturePath,
+  listFixtures,
+} from "./helpers/gasProject";
+import {
+  type CompileOptions,
+  compileVirtualFile,
+  DEFAULT_COMPILER_OPTIONS,
+  generateVirtualFile,
+} from "./helpers/virtualFile";
 
-const generatedContents = new Map<string, string>()
+const generatedContents = new Map<string, string>();
 
 /** Generates the file for a directory and compiles it, in a project that includes the GAS files. */
 function analyze(gasDir: string, options: CompileOptions = {}) {
   // Generating is the slow part, and none of the tests using this change their GAS files.
-  const contents = generatedContents.get(gasDir) ?? generateVirtualFile(gasDir).contents
-  generatedContents.set(gasDir, contents)
-  return compileVirtualFile(contents, { gasDir, ...options })
+  const contents =
+    generatedContents.get(gasDir) ?? generateVirtualFile(gasDir).contents;
+  generatedContents.set(gasDir, contents);
+  return compileVirtualFile(contents, { gasDir, ...options });
 }
 
 function usingGLib(...lines: string[]) {
   return `import { gasRequire } from 'tgas-local'
 export const gLib = gasRequire('./gas_files')
-${lines.join('\n')}
-`
+${lines.join("\n")}
+`;
 }
 
-describe('every fixture', () => {
-  test.each(listFixtures())('%s generates a file with no errors', (name) => {
-    expect(analyze(fixturePath(name)).virtualDiagnostics).toEqual([])
-  })
+describe("every fixture", () => {
+  test.each(listFixtures())("%s generates a file with no errors", (name) => {
+    expect(analyze(fixturePath(name)).virtualDiagnostics).toEqual([]);
+  });
 
-  test.each(listFixtures())('%s gives gLib a real type', (name) => {
-    expect(analyze(fixturePath(name)).gLibType).toContain('IGasRequireReturn')
-  })
-})
+  test.each(listFixtures())("%s gives gLib a real type", (name) => {
+    expect(analyze(fixturePath(name)).gLibType).toContain("IGasRequireReturn");
+  });
+});
 
-describe('simple declarations', () => {
-  test('are available with their types', () => {
-    const result = analyze(fixturePath('basic'))
+describe("simple declarations", () => {
+  test("are available with their types", () => {
+    const result = analyze(fixturePath("basic"));
 
-    expect(result.typeOf('add')).toBe('(a: number, b: number) => number')
-    expect(result.typeOf('GREETING')).toBe('"hello"')
-    expect(result.typeOf('counter')).toBe('number')
-    expect(result.typeOf('legacy')).toBe('boolean')
-    expect(result.typeOf('double')).toBe('(x: number) => number')
-  })
+    expect(result.typeOf("add")).toBe("(a: number, b: number) => number");
+    expect(result.typeOf("GREETING")).toBe('"hello"');
+    expect(result.typeOf("counter")).toBe("number");
+    expect(result.typeOf("legacy")).toBe("boolean");
+    expect(result.typeOf("double")).toBe("(x: number) => number");
+  });
 
-  test('are checked where they are used', () => {
-    const result = analyze(fixturePath('basic'), {
+  test("are checked where they are used", () => {
+    const result = analyze(fixturePath("basic"), {
       consumer: usingGLib(`gLib.add(1, 'two')`, `gLib.notDeclared`),
-    })
+    });
 
     expect(result.consumerDiagnostics).toEqual([
-      expect.stringContaining(`'string' is not assignable to parameter of type 'number'`),
-      expect.stringContaining(`Property 'notDeclared' does not exist`),
-    ])
-  })
-
-  test('that are local to a function are not available', () => {
-    const { members } = analyze(fixturePath('declarations'))
-
-    expect(members).toContain('outer')
-    expect(members).not.toContain('insideFunction')
-    expect(members).not.toContain('nestedFunction')
-  })
-
-  test.each(['NotAValue', 'AlsoNotAValue', 'OnlyTypes'])('%s is only a type, so it is not available', (name) => {
-    expect(analyze(fixturePath('declarations')).members).not.toContain(name)
-  })
-
-  test.each(['ambientOnly', 'ambientFunction', 'AmbientClass', 'AmbientEnum', 'AmbientNamespace'])('%s uses declare, so it is not available', (name) => {
-    expect(analyze(fixturePath('declarations')).members).not.toContain(name)
-  })
-
-  test.each([
-    ['first', '1'],
-    ['second', '2'],
-    ['fromObject', 'number'],
-    ['toNewName', 'number'],
-    ['deep', 'number'],
-    ['others', '{ extra: number; }'],
-    ['fromArray', 'number'],
-    ['afterGap', 'number'],
-    ['remaining', '[number]'],
-  ])('%s, declared alongside others, is %s', (name, expected) => {
-    expect(analyze(fixturePath('declarations')).typeOf(name)).toBe(expected)
-  })
-
-  test('that are enums can be used', () => {
-    const result = analyze(fixturePath('declarations'), {
-      consumer: usingGLib('export const green = gLib.Color.Green', 'gLib.Color.Purple'),
-    })
-
-    expect(result.typeOf('Color')).toBe('typeof Color')
-    expect(result.consumerDiagnostics).toEqual([expect.stringContaining(`Property 'Purple' does not exist`)])
-  })
-
-  test('that are namespaces can be used', () => {
-    const result = analyze(fixturePath('declarations'), {
-      consumer: usingGLib('export const inside: number = gLib.WithValue.inside'),
-    })
-
-    expect(result.consumerDiagnostics).toEqual([])
-  })
-
-  test('in a .d.ts file are not available', () => {
-    const gasDir = createGasProject({ 'types.d.ts': 'declare function onlyDeclared(): string', 'a.ts': 'function real() {}' })
-    const { members } = analyze(gasDir)
-
-    expect(members).toContain('real')
-    expect(members).not.toContain('onlyDeclared')
-  })
-})
-
-describe('classes', () => {
-  test('are available, and can be constructed and used', () => {
-    const result = analyze(fixturePath('declarations'), {
-      consumer: usingGLib(
-        'export const greeting: string = new gLib.Greeter().greet()',
-        'new gLib.Greeter().notAMethod()',
+      expect.stringContaining(
+        `'string' is not assignable to parameter of type 'number'`,
       ),
-    })
+      expect.stringContaining(`Property 'notDeclared' does not exist`),
+    ]);
+  });
 
-    expect(result.typeOf('Greeter')).toBe('typeof Greeter')
-    expect(result.consumerDiagnostics).toEqual([expect.stringContaining(`Property 'notAMethod' does not exist`)])
-  })
+  test("that are local to a function are not available", () => {
+    const { members } = analyze(fixturePath("declarations"));
 
-  test('keep their static members', () => {
-    const gasDir = createGasProject({ 'a.ts': 'class WithStatic { static count = 1 }' })
-    const result = analyze(gasDir, { consumer: usingGLib('export const count: number = gLib.WithStatic.count') })
+    expect(members).toContain("outer");
+    expect(members).not.toContain("insideFunction");
+    expect(members).not.toContain("nestedFunction");
+  });
 
-    expect(result.consumerDiagnostics).toEqual([])
-  })
+  test.each(["NotAValue", "AlsoNotAValue", "OnlyTypes"])(
+    "%s is only a type, so it is not available",
+    (name) => {
+      expect(analyze(fixturePath("declarations")).members).not.toContain(name);
+    },
+  );
 
-  test('can be extended across files', () => {
-    const gasDir = createGasProject({
-      'a.ts': 'class Base { base() { return 1 } }',
-      'b.ts': 'class Child extends Base { child() { return 2 } }',
-    })
-    const result = analyze(gasDir, { consumer: usingGLib('export const value: number = new gLib.Child().base()') })
-
-    expect(result.consumerDiagnostics).toEqual([])
-  })
-})
-
-describe('type shapes', () => {
   test.each([
-    ['generic', '<T>(value: T) => T'],
-    ['overloaded', '{ (value: string): string; (value: number): number; }'],
-    ['optionalParam', '(value?: string | undefined) => string | undefined'],
-    ['restParam', '(...values: number[]) => number[]'],
-    ['defaultParam', '(value?: number | undefined) => number'],
-    ['withCallback', '(callback: (value: string) => boolean) => boolean'],
-    ['asyncFunction', '() => Promise<number>'],
-    ['literal', '"exact"'],
-    ['union', '1 | "a"'],
-    ['tuple', '[string, number]'],
-    ['nestedObject', '{ a: { b: { c: boolean; }; }; }'],
-    ['recursive', 'Tree'],
-  ])('%s is %s', (member, expected) => {
-    expect(analyze(fixturePath('type-shapes')).typeOf(member)).toBe(expected)
-  })
+    "ambientOnly",
+    "ambientFunction",
+    "AmbientClass",
+    "AmbientEnum",
+    "AmbientNamespace",
+  ])("%s uses declare, so it is not available", (name) => {
+    expect(analyze(fixturePath("declarations")).members).not.toContain(name);
+  });
 
-  test('keep their behaviour where they are used', () => {
-    const result = analyze(fixturePath('type-shapes'), {
+  test.each([
+    ["first", "1"],
+    ["second", "2"],
+    ["fromObject", "number"],
+    ["toNewName", "number"],
+    ["deep", "number"],
+    ["others", "{ extra: number; }"],
+    ["fromArray", "number"],
+    ["afterGap", "number"],
+    ["remaining", "[number]"],
+  ])("%s, declared alongside others, is %s", (name, expected) => {
+    expect(analyze(fixturePath("declarations")).typeOf(name)).toBe(expected);
+  });
+
+  test("that are enums can be used", () => {
+    const result = analyze(fixturePath("declarations"), {
+      consumer: usingGLib(
+        "export const green = gLib.Color.Green",
+        "gLib.Color.Purple",
+      ),
+    });
+
+    expect(result.typeOf("Color")).toBe("typeof Color");
+    expect(result.consumerDiagnostics).toEqual([
+      expect.stringContaining(`Property 'Purple' does not exist`),
+    ]);
+  });
+
+  test("that are namespaces can be used", () => {
+    const result = analyze(fixturePath("declarations"), {
+      consumer: usingGLib(
+        "export const inside: number = gLib.WithValue.inside",
+      ),
+    });
+
+    expect(result.consumerDiagnostics).toEqual([]);
+  });
+
+  test("in a .d.ts file are not available", () => {
+    const gasDir = createGasProject({
+      "types.d.ts": "declare function onlyDeclared(): string",
+      "a.ts": "function real() {}",
+    });
+    const { members } = analyze(gasDir);
+
+    expect(members).toContain("real");
+    expect(members).not.toContain("onlyDeclared");
+  });
+});
+
+describe("classes", () => {
+  test("are available, and can be constructed and used", () => {
+    const result = analyze(fixturePath("declarations"), {
+      consumer: usingGLib(
+        "export const greeting: string = new gLib.Greeter().greet()",
+        "new gLib.Greeter().notAMethod()",
+      ),
+    });
+
+    expect(result.typeOf("Greeter")).toBe("typeof Greeter");
+    expect(result.consumerDiagnostics).toEqual([
+      expect.stringContaining(`Property 'notAMethod' does not exist`),
+    ]);
+  });
+
+  test("keep their static members", () => {
+    const gasDir = createGasProject({
+      "a.ts": "class WithStatic { static count = 1 }",
+    });
+    const result = analyze(gasDir, {
+      consumer: usingGLib("export const count: number = gLib.WithStatic.count"),
+    });
+
+    expect(result.consumerDiagnostics).toEqual([]);
+  });
+
+  test("can be extended across files", () => {
+    const gasDir = createGasProject({
+      "a.ts": "class Base { base() { return 1 } }",
+      "b.ts": "class Child extends Base { child() { return 2 } }",
+    });
+    const result = analyze(gasDir, {
+      consumer: usingGLib(
+        "export const value: number = new gLib.Child().base()",
+      ),
+    });
+
+    expect(result.consumerDiagnostics).toEqual([]);
+  });
+});
+
+describe("type shapes", () => {
+  test.each([
+    ["generic", "<T>(value: T) => T"],
+    ["overloaded", "{ (value: string): string; (value: number): number; }"],
+    ["optionalParam", "(value?: string | undefined) => string | undefined"],
+    ["restParam", "(...values: number[]) => number[]"],
+    ["defaultParam", "(value?: number | undefined) => number"],
+    ["withCallback", "(callback: (value: string) => boolean) => boolean"],
+    ["asyncFunction", "() => Promise<number>"],
+    ["literal", '"exact"'],
+    ["union", '1 | "a"'],
+    ["tuple", "[string, number]"],
+    ["nestedObject", "{ a: { b: { c: boolean; }; }; }"],
+    ["recursive", "Tree"],
+  ])("%s is %s", (member, expected) => {
+    expect(analyze(fixturePath("type-shapes")).typeOf(member)).toBe(expected);
+  });
+
+  test("keep their behaviour where they are used", () => {
+    const result = analyze(fixturePath("type-shapes"), {
       consumer: usingGLib(
         `export const fromGeneric: string = gLib.generic('x')`,
         `export const fromOverload: number = gLib.overloaded(1)`,
         `gLib.overloaded(true)`,
       ),
-    })
+    });
 
-    expect(result.consumerDiagnostics).toEqual([expect.stringContaining('No overload matches this call')])
-  })
-})
+    expect(result.consumerDiagnostics).toEqual([
+      expect.stringContaining("No overload matches this call"),
+    ]);
+  });
+});
 
-describe('Google Apps Script types', () => {
+describe("Google Apps Script types", () => {
   test.each([
-    ['returnsNamespaced', '() => GoogleAppsScript.Spreadsheet.Spreadsheet'],
-    ['returnsDeeplyNamespaced', '() => GoogleAppsScript.URL_Fetch.HTTPResponse'],
-    ['takesNamespaced', '(sheet: GoogleAppsScript.Spreadsheet.Sheet) => string'],
-    ['returnsNamespacedArray', '() => GoogleAppsScript.Spreadsheet.Sheet[]'],
-    ['returnsNamespacedUnion', '() => GoogleAppsScript.Spreadsheet.Sheet | null'],
-  ])('%s is %s', (member, expected) => {
-    expect(analyze(fixturePath('gas-types')).typeOf(member)).toBe(expected)
-  })
+    ["returnsNamespaced", "() => GoogleAppsScript.Spreadsheet.Spreadsheet"],
+    [
+      "returnsDeeplyNamespaced",
+      "() => GoogleAppsScript.URL_Fetch.HTTPResponse",
+    ],
+    [
+      "takesNamespaced",
+      "(sheet: GoogleAppsScript.Spreadsheet.Sheet) => string",
+    ],
+    ["returnsNamespacedArray", "() => GoogleAppsScript.Spreadsheet.Sheet[]"],
+    [
+      "returnsNamespacedUnion",
+      "() => GoogleAppsScript.Spreadsheet.Sheet | null",
+    ],
+  ])("%s is %s", (member, expected) => {
+    expect(analyze(fixturePath("gas-types")).typeOf(member)).toBe(expected);
+  });
 
-  test('work rather than acting as any where they are used', () => {
-    const result = analyze(fixturePath('gas-types'), {
+  test("work rather than acting as any where they are used", () => {
+    const result = analyze(fixturePath("gas-types"), {
       consumer: usingGLib(
         `gLib.returnsNamespaced().getName()`,
         `gLib.returnsNamespaced().notAMethod()`,
       ),
-    })
+    });
 
-    expect(result.consumerDiagnostics).toEqual([expect.stringContaining(`Property 'notAMethod' does not exist`)])
-  })
+    expect(result.consumerDiagnostics).toEqual([
+      expect.stringContaining(`Property 'notAMethod' does not exist`),
+    ]);
+  });
 
-  test('from top-level code are written in full', () => {
-    expect(analyze(fixturePath('top-level-services')).typeOf('ui')).toBe('GoogleAppsScript.Base.Ui')
-  })
-})
+  test("from top-level code are written in full", () => {
+    expect(analyze(fixturePath("top-level-services")).typeOf("ui")).toBe(
+      "GoogleAppsScript.Base.Ui",
+    );
+  });
+});
 
-describe('large types', () => {
-  test('are written in full', () => {
-    const result = analyze(fixturePath('large-types'))
+describe("large types", () => {
+  test("are written in full", () => {
+    const result = analyze(fixturePath("large-types"));
 
-    expect(result.typeOf('largeObject')).toContain('prop59: number')
-    expect(result.typeOf('returnsLargeUnion')).toContain('"value59"')
-    expect(result.typeOf('deeplyNested')).toContain('level0: boolean')
-    expect(generateVirtualFile(fixturePath('large-types')).contents).not.toMatch(/\.\.\. \d+ more/)
-  })
+    expect(result.typeOf("largeObject")).toContain("prop59: number");
+    expect(result.typeOf("returnsLargeUnion")).toContain('"value59"');
+    expect(result.typeOf("deeplyNested")).toContain("level0: boolean");
+    expect(
+      generateVirtualFile(fixturePath("large-types")).contents,
+    ).not.toMatch(/\.\.\. \d+ more/);
+  });
 
-  test('do not affect the hints of anything else', () => {
-    expect(analyze(fixturePath('large-types')).typeOf('stillWorks')).toBe('() => number')
-  })
-})
+  test("do not affect the hints of anything else", () => {
+    expect(analyze(fixturePath("large-types")).typeOf("stillWorks")).toBe(
+      "() => number",
+    );
+  });
+});
 
-describe('types that are hard to write out', () => {
-  test('do not affect the hints of anything else', () => {
-    const result = analyze(fixturePath('unprintable-types'))
+describe("types that are hard to write out", () => {
+  test("do not affect the hints of anything else", () => {
+    const result = analyze(fixturePath("unprintable-types"));
 
-    expect(result.typeOf('stillWorks')).toBe('() => number')
-  })
-
-  test.each(['returnsAnonymousClass', 'returnsLocalClass', 'returnsLocalInterface'])('%s falls back to any, and says so in the log', (member) => {
-    const { contents, messages } = generateVirtualFile(fixturePath('unprintable-types'))
-
-    expect(contents).toContain(`${member}: any`)
-    expect(messages).toContainEqual(expect.stringContaining(`Using 'any' for '${member}'`))
-  })
+    expect(result.typeOf("stillWorks")).toBe("() => number");
+  });
 
   test.each([
-    ['returnsItself', '() => { next: () => { next: typeof returnsItself; }; }'],
-    ['uniqueKey', 'typeof uniqueKey'],
-    ['withGetter', '{ readonly value: number; }'],
-    ['withProperties', 'typeof withProperties'],
-  ])('%s keeps its type', (member, expected) => {
-    expect(analyze(fixturePath('unprintable-types')).typeOf(member)).toBe(expected)
-  })
+    "returnsAnonymousClass",
+    "returnsLocalClass",
+    "returnsLocalInterface",
+  ])("%s falls back to any, and says so in the log", (member) => {
+    const { contents, messages } = generateVirtualFile(
+      fixturePath("unprintable-types"),
+    );
 
-  test('that are fine are not logged as replaced', () => {
-    const { messages } = generateVirtualFile(fixturePath('basic'))
+    expect(contents).toContain(`${member}: any`);
+    expect(messages).toContainEqual(
+      expect.stringContaining(`Using 'any' for '${member}'`),
+    );
+  });
 
-    expect(messages).not.toContainEqual(expect.stringContaining('Using \'any\''))
-  })
+  test.each([
+    ["returnsItself", "() => { next: () => { next: typeof returnsItself; }; }"],
+    ["uniqueKey", "typeof uniqueKey"],
+    ["withGetter", "{ readonly value: number; }"],
+    ["withProperties", "typeof withProperties"],
+  ])("%s keeps its type", (member, expected) => {
+    expect(analyze(fixturePath("unprintable-types")).typeOf(member)).toBe(
+      expected,
+    );
+  });
 
-  test('leave nothing behind on disk', () => {
-    const gasDir = createGasProject({ 'a.ts': 'function a() { return 1 }' })
-    generateVirtualFile(gasDir)
+  test("that are fine are not logged as replaced", () => {
+    const { messages } = generateVirtualFile(fixturePath("basic"));
 
-    expect(fs.readdirSync(gasDir)).toEqual(['a.ts'])
-  })
+    expect(messages).not.toContainEqual(expect.stringContaining("Using 'any'"));
+  });
 
-  test('are all available', () => {
-    expect(analyze(fixturePath('unprintable-types')).members).toEqual(expect.arrayContaining([
-      'returnsAnonymousClass',
-      'returnsLocalClass',
-      'returnsLocalInterface',
-      'returnsItself',
-      'withComputedKey',
-      'withGetter',
-      'withProperties',
-    ]))
-  })
-})
+  test("leave nothing behind on disk", () => {
+    const gasDir = createGasProject({ "a.ts": "function a() { return 1 }" });
+    generateVirtualFile(gasDir);
 
-describe('user-defined types', () => {
-  test('resolve when the GAS files are part of the project', () => {
-    const result = analyze(fixturePath('user-types'))
+    expect(fs.readdirSync(gasDir)).toEqual(["a.ts"]);
+  });
 
-    expect(result.virtualDiagnostics).toEqual([])
-    expect(result.typeOf('takesInterface')).toBe('(thing: Thing) => Thing')
-    expect(result.typeOf('takesAlias')).toBe('(alias: Alias) => Alias')
-    expect(result.typeOf('takesEnum')).toBe('(status: Status) => Status')
-  })
+  test("are all available", () => {
+    expect(analyze(fixturePath("unprintable-types")).members).toEqual(
+      expect.arrayContaining([
+        "returnsAnonymousClass",
+        "returnsLocalClass",
+        "returnsLocalInterface",
+        "returnsItself",
+        "withComputedKey",
+        "withGetter",
+        "withProperties",
+      ]),
+    );
+  });
+});
 
-  test('resolve across files', () => {
+describe("user-defined types", () => {
+  test("resolve when the GAS files are part of the project", () => {
+    const result = analyze(fixturePath("user-types"));
+
+    expect(result.virtualDiagnostics).toEqual([]);
+    expect(result.typeOf("takesInterface")).toBe("(thing: Thing) => Thing");
+    expect(result.typeOf("takesAlias")).toBe("(alias: Alias) => Alias");
+    expect(result.typeOf("takesEnum")).toBe("(status: Status) => Status");
+  });
+
+  test("resolve across files", () => {
     const gasDir = createGasProject({
-      'types.ts': 'interface Shared { id: number }',
-      'use.ts': 'function useShared(shared: Shared) { return shared.id }',
-    })
+      "types.ts": "interface Shared { id: number }",
+      "use.ts": "function useShared(shared: Shared) { return shared.id }",
+    });
 
-    expect(analyze(gasDir).typeOf('useShared')).toBe('(shared: Shared) => number')
-  })
+    expect(analyze(gasDir).typeOf("useShared")).toBe(
+      "(shared: Shared) => number",
+    );
+  });
 
   // The README tells users to include their GAS files. This is why: the generated
   // file names these types, and nothing else declares them.
-  test.each(['user-types', 'type-shapes', 'declarations'])('%s do not resolve when the project leaves out the GAS files', (name) => {
-    const { contents } = generateVirtualFile(fixturePath(name))
+  test.each(["user-types", "type-shapes", "declarations"])(
+    "%s do not resolve when the project leaves out the GAS files",
+    (name) => {
+      const { contents } = generateVirtualFile(fixturePath(name));
 
-    expect(compileVirtualFile(contents).virtualDiagnostics).toContainEqual(expect.stringContaining('Cannot find name'))
-  })
-})
+      expect(compileVirtualFile(contents).virtualDiagnostics).toContainEqual(
+        expect.stringContaining("Cannot find name"),
+      );
+    },
+  );
+});
 
-describe('documentation', () => {
-  test('is left out for undocumented declarations', () => {
-    expect(analyze(fixturePath('jsdoc')).documentationOf('noDocs')).toBe('')
-  })
+describe("documentation", () => {
+  test("is left out for undocumented declarations", () => {
+    expect(analyze(fixturePath("jsdoc")).documentationOf("noDocs")).toBe("");
+  });
 
-  test('carries over a single line', () => {
-    expect(analyze(fixturePath('jsdoc')).documentationOf('oneLine')).toBe('One line')
-  })
+  test("carries over a single line", () => {
+    expect(analyze(fixturePath("jsdoc")).documentationOf("oneLine")).toBe(
+      "One line",
+    );
+  });
 
-  test('carries over several lines and tags', () => {
-    const docs = analyze(fixturePath('jsdoc')).documentationOf('multiLine')
+  test("carries over several lines and tags", () => {
+    const docs = analyze(fixturePath("jsdoc")).documentationOf("multiLine");
 
-    expect(docs).toContain('First line\nSecond line')
-    expect(docs).toContain('@param value the value')
-    expect(docs).toContain('@returns the same value')
-  })
+    expect(docs).toContain("First line\nSecond line");
+    expect(docs).toContain("@param value the value");
+    expect(docs).toContain("@returns the same value");
+  });
 
-  test('carries over code blocks', () => {
-    expect(analyze(fixturePath('jsdoc')).documentationOf('withCode')).toContain('const x = withCode()')
-  })
+  test("carries over code blocks", () => {
+    expect(analyze(fixturePath("jsdoc")).documentationOf("withCode")).toContain(
+      "const x = withCode()",
+    );
+  });
 
-  test('carries over for constants', () => {
-    expect(analyze(fixturePath('jsdoc')).documentationOf('DOCUMENTED')).toBe('Documents a constant')
-  })
+  test("carries over for constants", () => {
+    expect(analyze(fixturePath("jsdoc")).documentationOf("DOCUMENTED")).toBe(
+      "Documents a constant",
+    );
+  });
 
-  test('containing an escaped end of comment does not break the file', () => {
-    const gasDir = createGasProject({ 'a.ts': '/** Ends with *\\/ inside */\nfunction documented() { return 1 }' })
-    const result = analyze(gasDir)
+  test("containing an escaped end of comment does not break the file", () => {
+    const gasDir = createGasProject({
+      "a.ts":
+        "/** Ends with *\\/ inside */\nfunction documented() { return 1 }",
+    });
+    const result = analyze(gasDir);
 
-    expect(result.virtualDiagnostics).toEqual([])
-    expect(result.typeOf('documented')).toBe('() => number')
-  })
-})
+    expect(result.virtualDiagnostics).toEqual([]);
+    expect(result.typeOf("documented")).toBe("() => number");
+  });
+});
 
-describe('names', () => {
-  test('declared in two files appear once', () => {
-    const { members } = analyze(fixturePath('duplicate-names'))
+describe("names", () => {
+  test("declared in two files appear once", () => {
+    const { members } = analyze(fixturePath("duplicate-names"));
 
-    expect(members.filter(member => member === 'shared')).toHaveLength(1)
-    expect(members).toEqual(expect.arrayContaining(['onlyInA', 'onlyInB']))
-  })
+    expect(members.filter((member) => member === "shared")).toHaveLength(1);
+    expect(members).toEqual(expect.arrayContaining(["onlyInA", "onlyInB"]));
+  });
 
-  test('may use $ and unicode', () => {
-    const gasDir = createGasProject({ 'a.ts': 'function $money() { return 1 }\nconst café = 1' })
-    const result = analyze(gasDir)
+  test("may use $ and unicode", () => {
+    const gasDir = createGasProject({
+      "a.ts": "function $money() { return 1 }\nconst café = 1",
+    });
+    const result = analyze(gasDir);
 
-    expect(result.virtualDiagnostics).toEqual([])
-    expect(result.members).toEqual(expect.arrayContaining(['$money', 'café']))
-  })
+    expect(result.virtualDiagnostics).toEqual([]);
+    expect(result.members).toEqual(expect.arrayContaining(["$money", "café"]));
+  });
 
-  test('matching a default mock do not break the file', () => {
-    const gasDir = createGasProject({ 'a.ts': 'function Logger() { return 1 }' })
-    const result = analyze(gasDir, { consumer: usingGLib('export const logged: number = gLib.Logger()') })
+  test("matching a default mock do not break the file", () => {
+    const gasDir = createGasProject({
+      "a.ts": "function Logger() { return 1 }",
+    });
+    const result = analyze(gasDir, {
+      consumer: usingGLib("export const logged: number = gLib.Logger()"),
+    });
 
-    expect(result.virtualDiagnostics).toEqual([])
-    expect(result.consumerDiagnostics).toEqual([])
-  })
-})
+    expect(result.virtualDiagnostics).toEqual([]);
+    expect(result.consumerDiagnostics).toEqual([]);
+  });
+});
 
-describe('files with problems', () => {
-  test('keep the hints from the valid parts', () => {
-    const result = analyze(fixturePath('syntax-error'))
+describe("files with problems", () => {
+  test("keep the hints from the valid parts", () => {
+    const result = analyze(fixturePath("syntax-error"));
 
-    expect(result.virtualDiagnostics).toEqual([])
-    expect(result.typeOf('valid')).toBe('() => number')
-  })
+    expect(result.virtualDiagnostics).toEqual([]);
+    expect(result.typeOf("valid")).toBe("() => number");
+  });
 
-  test('with no declarations still give a usable gLib', () => {
-    const result = analyze(fixturePath('comment-only'))
+  test("with no declarations still give a usable gLib", () => {
+    const result = analyze(fixturePath("comment-only"));
 
-    expect(result.virtualDiagnostics).toEqual([])
-    expect(result.members).toEqual(expect.arrayContaining(['Logger', 'console', 'MimeType']))
-  })
+    expect(result.virtualDiagnostics).toEqual([]);
+    expect(result.members).toEqual(
+      expect.arrayContaining(["Logger", "console", "MimeType"]),
+    );
+  });
 
-  test('in an empty directory still give a usable gLib', () => {
-    const result = analyze(createGasProject())
+  test("in an empty directory still give a usable gLib", () => {
+    const result = analyze(createGasProject());
 
-    expect(result.virtualDiagnostics).toEqual([])
-    expect(result.members).toEqual(expect.arrayContaining(['Logger', 'console', 'MimeType']))
-  })
+    expect(result.virtualDiagnostics).toEqual([]);
+    expect(result.members).toEqual(
+      expect.arrayContaining(["Logger", "console", "MimeType"]),
+    );
+  });
 
-  test('in a directory that does not exist still give a usable gLib, and are logged', () => {
-    const missing = path.join(createGasProject(), 'missing')
-    const { contents, messages } = generateVirtualFile(missing)
+  test("in a directory that does not exist still give a usable gLib, and are logged", () => {
+    const missing = path.join(createGasProject(), "missing");
+    const { contents, messages } = generateVirtualFile(missing);
 
-    expect(compileVirtualFile(contents).members).toEqual(expect.arrayContaining(['Logger', 'console', 'MimeType']))
-    expect(messages).toContainEqual(expect.stringContaining('An error occured accessing directory'))
-  })
-})
+    expect(compileVirtualFile(contents).members).toEqual(
+      expect.arrayContaining(["Logger", "console", "MimeType"]),
+    );
+    expect(messages).toContainEqual(
+      expect.stringContaining("An error occured accessing directory"),
+    );
+  });
+});
 
-describe('compiler options', () => {
+describe("compiler options", () => {
   function generateWith(gasDir: string, options: ts.CompilerOptions) {
-    return generateVirtualFile(gasDir, { ...DEFAULT_COMPILER_OPTIONS, ...options }).contents
+    return generateVirtualFile(gasDir, {
+      ...DEFAULT_COMPILER_OPTIONS,
+      ...options,
+    }).contents;
   }
 
   // Under these settings TypeScript treats each file as its own module. GAS files
   // are always global scripts, so they should still be able to see each other.
   const crossFile = {
-    'helper.ts': 'function helper() { return 1 }',
-    'use.ts': 'function usesHelper() { return helper() }',
-  }
+    "helper.ts": "function helper() { return 1 }",
+    "use.ts": "function usesHelper() { return helper() }",
+  };
 
-  test('moduleDetection: force does not stop files seeing each other', () => {
-    const contents = generateWith(createGasProject(crossFile), { moduleDetection: ts.ModuleDetectionKind.Force })
+  test("moduleDetection: force does not stop files seeing each other", () => {
+    const contents = generateWith(createGasProject(crossFile), {
+      moduleDetection: ts.ModuleDetectionKind.Force,
+    });
 
-    expect(compileVirtualFile(contents).typeOf('usesHelper')).toBe('() => number')
-  })
+    expect(compileVirtualFile(contents).typeOf("usesHelper")).toBe(
+      "() => number",
+    );
+  });
 
-  test('.gs files are read whatever the project sets', () => {
-    const { allowNonTsExtensions: _, ...options } = DEFAULT_COMPILER_OPTIONS
-    const contents = generateVirtualFile(fixturePath('file-types'), options).contents
+  test(".gs files are read whatever the project sets", () => {
+    const { allowNonTsExtensions: _, ...options } = DEFAULT_COMPILER_OPTIONS;
+    const contents = generateVirtualFile(
+      fixturePath("file-types"),
+      options,
+    ).contents;
 
-    expect(compileVirtualFile(contents).members).toContain('fromGs')
-  })
+    expect(compileVirtualFile(contents).members).toContain("fromGs");
+  });
 
-  test('.js files are read when the project does not allow them', () => {
-    const contents = generateWith(fixturePath('file-types'), { allowJs: false })
+  test(".js files are read when the project does not allow them", () => {
+    const contents = generateWith(fixturePath("file-types"), {
+      allowJs: false,
+    });
 
-    expect(compileVirtualFile(contents).members).toContain('fromJs')
-  })
+    expect(compileVirtualFile(contents).members).toContain("fromJs");
+  });
 
-  test('leaving out the GAS types keeps the hints for GAS functions', () => {
-    const compilerOptions = { ...DEFAULT_COMPILER_OPTIONS, types: ['node'] }
-    const { contents } = generateVirtualFile(fixturePath('basic'), compilerOptions)
-    const result = compileVirtualFile(contents, { compilerOptions })
+  // tgas-local references the GAS types itself, so they load even when the project leaves them out.
+  test("leaving out the GAS types still compiles and keeps the hints", () => {
+    const compilerOptions = { ...DEFAULT_COMPILER_OPTIONS, types: ["node"] };
+    const { contents } = generateVirtualFile(
+      fixturePath("basic"),
+      compilerOptions,
+    );
+    const result = compileVirtualFile(contents, { compilerOptions });
 
-    expect(result.virtualDiagnostics).toContainEqual(expect.stringContaining('GoogleAppsScript'))
-    expect(result.typeOf('add')).toBe('(a: number, b: number) => number')
-  })
+    expect(result.virtualDiagnostics).toEqual([]);
+    expect(result.typeOf("Logger")).toBe("GoogleAppsScript.Base.Logger");
+    expect(result.typeOf("add")).toBe("(a: number, b: number) => number");
+  });
 
-  test('strict: false does not stop types being written', () => {
-    const contents = generateWith(fixturePath('basic'), { strict: false })
+  test("strict: false does not stop types being written", () => {
+    const contents = generateWith(fixturePath("basic"), { strict: false });
 
-    expect(compileVirtualFile(contents).typeOf('add')).toBe('(a: number, b: number) => number')
-  })
+    expect(compileVirtualFile(contents).typeOf("add")).toBe(
+      "(a: number, b: number) => number",
+    );
+  });
 
   test.each<[string, ts.CompilerOptions]>([
-    ['composite', { composite: true, noEmit: false }],
-    ['rootDir', { rootDir: '/somewhere/else' }],
-    ['outDir', { outDir: '/somewhere/else', noEmit: false }],
-    ['noLib', { noLib: true }],
-  ])('%s does not stop the file being generated', (_name, options) => {
-    expect(generateWith(fixturePath('basic'), options)).toContain('interface GasGlobals')
-  })
-})
+    ["composite", { composite: true, noEmit: false }],
+    ["rootDir", { rootDir: "/somewhere/else" }],
+    ["outDir", { outDir: "/somewhere/else", noEmit: false }],
+    ["noLib", { noLib: true }],
+  ])("%s does not stop the file being generated", (_name, options) => {
+    expect(generateWith(fixturePath("basic"), options)).toContain(
+      "interface GasGlobals",
+    );
+  });
+});
 
-describe('updating', () => {
-  test('picks up new, changed and removed declarations', () => {
-    const gasDir = createGasProject({ 'a.ts': 'function kept() { return 1 }\nfunction removed() { return 1 }' })
-    const { manager } = generateVirtualFile(gasDir)
+describe("updating", () => {
+  test("picks up new, changed and removed declarations", () => {
+    const gasDir = createGasProject({
+      "a.ts": "function kept() { return 1 }\nfunction removed() { return 1 }",
+    });
+    const { manager } = generateVirtualFile(gasDir);
 
-    fs.writeFileSync(path.join(gasDir, 'a.ts'), `function kept() { return 'changed' }`)
-    fs.writeFileSync(path.join(gasDir, 'b.ts'), 'function added() { return 1 }')
-    manager.updateFile()
-    const result = compileVirtualFile(manager.getVirtualDTSFileContents(), { gasDir })
+    fs.writeFileSync(
+      path.join(gasDir, "a.ts"),
+      `function kept() { return 'changed' }`,
+    );
+    fs.writeFileSync(
+      path.join(gasDir, "b.ts"),
+      "function added() { return 1 }",
+    );
+    manager.updateFile();
+    const result = compileVirtualFile(manager.getVirtualDTSFileContents(), {
+      gasDir,
+    });
 
-    expect(result.typeOf('kept')).toBe('() => string')
-    expect(result.members).toContain('added')
-    expect(result.members).not.toContain('removed')
-  })
+    expect(result.typeOf("kept")).toBe("() => string");
+    expect(result.members).toContain("added");
+    expect(result.members).not.toContain("removed");
+  });
 
-  test('picks up a deleted file', () => {
-    const gasDir = createGasProject({ 'a.ts': 'function fromA() {}', 'b.ts': 'function fromB() {}' })
-    const { manager } = generateVirtualFile(gasDir)
+  test("picks up a deleted file", () => {
+    const gasDir = createGasProject({
+      "a.ts": "function fromA() {}",
+      "b.ts": "function fromB() {}",
+    });
+    const { manager } = generateVirtualFile(gasDir);
 
-    fs.rmSync(path.join(gasDir, 'b.ts'))
-    manager.updateFile()
+    fs.rmSync(path.join(gasDir, "b.ts"));
+    manager.updateFile();
 
-    expect(manager.getVirtualDTSFileContents()).not.toContain('fromB')
-  })
+    expect(manager.getVirtualDTSFileContents()).not.toContain("fromB");
+  });
 
-  test('changes the version each time, so that the language service notices', () => {
-    const { manager } = generateVirtualFile(createGasProject({ 'a.ts': 'function a() {}' }))
+  test("changes the version each time, so that the language service notices", () => {
+    const { manager } = generateVirtualFile(
+      createGasProject({ "a.ts": "function a() {}" }),
+    );
 
-    expect(manager.getVirtualFileVersion()).toBe('1')
-    manager.updateFile()
-    expect(manager.getVirtualFileVersion()).toBe('2')
-  })
+    expect(manager.getVirtualFileVersion()).toBe("1");
+    manager.updateFile();
+    expect(manager.getVirtualFileVersion()).toBe("2");
+  });
 
-  test('keeps the snapshot and the contents the same', () => {
-    const gasDir = createGasProject({ 'a.ts': 'function a() {}' })
-    const { manager } = generateVirtualFile(gasDir)
+  test("keeps the snapshot and the contents the same", () => {
+    const gasDir = createGasProject({ "a.ts": "function a() {}" });
+    const { manager } = generateVirtualFile(gasDir);
     const snapshotText = () => {
-      const snapshot = manager.getScriptSnapshot()
-      return snapshot.getText(0, snapshot.getLength())
-    }
+      const snapshot = manager.getScriptSnapshot();
+      return snapshot.getText(0, snapshot.getLength());
+    };
 
-    expect(snapshotText()).toBe(manager.getVirtualDTSFileContents())
-    fs.writeFileSync(path.join(gasDir, 'a.ts'), 'function b() {}')
-    manager.updateFile()
-    expect(snapshotText()).toBe(manager.getVirtualDTSFileContents())
-  })
-})
+    expect(snapshotText()).toBe(manager.getVirtualDTSFileContents());
+    fs.writeFileSync(path.join(gasDir, "a.ts"), "function b() {}");
+    manager.updateFile();
+    expect(snapshotText()).toBe(manager.getVirtualDTSFileContents());
+  });
+});
