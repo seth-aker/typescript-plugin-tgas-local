@@ -1,10 +1,10 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
-import fs from 'node:fs'
-import path from 'node:path'
-import { onTestFinished } from 'vitest'
-import { createGasProject, REPO_ROOT } from './gasProject'
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { onTestFinished } from "vitest";
+import { createGasProject, REPO_ROOT } from "./gasProject";
 
-export const REPO_TSSERVER = path.join(REPO_ROOT, 'node_modules/typescript/lib/tsserver.js')
+export const REPO_TSSERVER = path.join(REPO_ROOT, "node_modules/typescript/lib/tsserver.js");
 
 /**
  * A copy of TypeScript in a directory of its own, like the one an editor comes with. tsserver looks for
@@ -12,143 +12,166 @@ export const REPO_TSSERVER = path.join(REPO_ROOT, 'node_modules/typescript/lib/t
  * @returns The path of its tsserver.
  */
 export function copyTypeScript() {
-  const copy = path.join(createGasProject(), 'typescript')
-  fs.cpSync(path.join(REPO_ROOT, 'node_modules/typescript'), copy, { recursive: true, dereference: true })
-  return path.join(copy, 'lib/tsserver.js')
+  const copy = path.join(createGasProject(), "typescript");
+  fs.cpSync(path.join(REPO_ROOT, "node_modules/typescript"), copy, { recursive: true, dereference: true });
+  return path.join(copy, "lib/tsserver.js");
 }
 
 /** The arguments an editor starts tsserver with. None of them help it find the plugin, which has to work without help. */
-export const EDITOR_ARGS = ['--useInferredProjectPerProjectRoot', '--noGetErrOnBackgroundUpdate', '--canUseWatchEvents', '--validateDefaultNpmLocation', '--locale', 'en']
+export const EDITOR_ARGS = [
+  "--useInferredProjectPerProjectRoot",
+  "--noGetErrOnBackgroundUpdate",
+  "--canUseWatchEvents",
+  "--validateDefaultNpmLocation",
+  "--locale",
+  "en",
+];
 
 export interface TsServerOptions {
-  cwd: string
-  tsserverPath?: string
-  args?: string[]
+  cwd: string;
+  tsserverPath?: string;
+  args?: string[];
 }
 
-export type TsServer = ReturnType<typeof startTsServer>
+export type TsServer = ReturnType<typeof startTsServer>;
 
 /** Runs a real tsserver, which is stopped when the test ends. */
 export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [] }: TsServerOptions) {
-  const logFile = path.join(createGasProject(), 'tsserver.log')
-  const server: ChildProcessWithoutNullStreams = spawn(process.execPath, [tsserverPath, ...args, '--logVerbosity', 'verbose', '--logFile', logFile], { cwd })
-  onTestFinished(() => { server.kill() })
+  const logFile = path.join(createGasProject(), "tsserver.log");
+  const server: ChildProcessWithoutNullStreams = spawn(
+    process.execPath,
+    [tsserverPath, ...args, "--logVerbosity", "verbose", "--logFile", logFile],
+    { cwd },
+  );
+  onTestFinished(() => {
+    server.kill();
+  });
 
-  let exited = false
-  let buffer = Buffer.alloc(0)
-  let seq = 0
-  const pending = new Map<number, { resolve: (response: any) => void, reject: (error: Error) => void, command: string }>()
-  server.on('exit', () => {
-    exited = true
-    pending.forEach(({ reject, command }) => reject(new Error(`tsserver exited during '${command}'`)))
-    pending.clear()
-  })
+  let exited = false;
+  let buffer = Buffer.alloc(0);
+  let seq = 0;
+  const pending = new Map<
+    number,
+    { resolve: (response: any) => void; reject: (error: Error) => void; command: string }
+  >();
+  server.on("exit", () => {
+    exited = true;
+    pending.forEach(({ reject, command }) => reject(new Error(`tsserver exited during '${command}'`)));
+    pending.clear();
+  });
 
-  server.stdout.on('data', (data: Buffer) => {
-    buffer = Buffer.concat([buffer, data])
+  server.stdout.on("data", (data: Buffer) => {
+    buffer = Buffer.concat([buffer, data]);
     for (;;) {
-      const header = buffer.toString('latin1').match(/Content-Length: (\d+)\r?\n\r?\n/)
-      if (!header) return
-      const start = header.index! + header[0].length
-      const end = start + Number(header[1])
-      if (buffer.length < end) return
-      const message = JSON.parse(buffer.subarray(start, end).toString())
-      buffer = buffer.subarray(end)
-      if (message.type === 'response' && pending.has(message.request_seq)) {
-        pending.get(message.request_seq)!.resolve(message)
-        pending.delete(message.request_seq)
+      const header = buffer.toString("latin1").match(/Content-Length: (\d+)\r?\n\r?\n/);
+      if (!header) return;
+      const start = header.index! + header[0].length;
+      const end = start + Number(header[1]);
+      if (buffer.length < end) return;
+      const message = JSON.parse(buffer.subarray(start, end).toString());
+      buffer = buffer.subarray(end);
+      if (message.type === "response" && pending.has(message.request_seq)) {
+        pending.get(message.request_seq)!.resolve(message);
+        pending.delete(message.request_seq);
       }
     }
-  })
+  });
 
   const write = (command: string, args: unknown) => {
-    server.stdin.write(`${JSON.stringify({ seq: ++seq, type: 'request', command, arguments: args })}\n`)
-    return seq
-  }
-  const request = (command: string, args: unknown) => new Promise<any>((resolve, reject) => {
-    if (exited) {
-      reject(new Error(`tsserver has exited, so it can't answer '${command}'`))
-      return
-    }
-    pending.set(write(command, args), { resolve, reject, command })
-  })
+    server.stdin.write(`${JSON.stringify({ seq: ++seq, type: "request", command, arguments: args })}\n`);
+    return seq;
+  };
+  const request = (command: string, args: unknown) =>
+    new Promise<any>((resolve, reject) => {
+      if (exited) {
+        reject(new Error(`tsserver has exited, so it can't answer '${command}'`));
+        return;
+      }
+      pending.set(write(command, args), { resolve, reject, command });
+    });
   /** The line and offset of the last part of some text, like 'add' for 'gLib.add'. */
   const locate = (file: string, text: string) => {
-    const contents = fs.readFileSync(file, 'utf-8')
-    const index = contents.indexOf(text)
-    if (index === -1) throw new Error(`'${text}' is not in ${file}`)
-    const before = contents.slice(0, index + text.lastIndexOf('.') + 1).split('\n')
-    return { file, line: before.length, offset: before.at(-1)!.length + 1 }
-  }
+    const contents = fs.readFileSync(file, "utf-8");
+    const index = contents.indexOf(text);
+    if (index === -1) throw new Error(`'${text}' is not in ${file}`);
+    const before = contents.slice(0, index + text.lastIndexOf(".") + 1).split("\n");
+    return { file, line: before.length, offset: before.at(-1)!.length + 1 };
+  };
 
   return {
     open(file: string, projectRootPath = cwd) {
-      write('open', { file, projectRootPath })
+      write("open", { file, projectRootPath });
     },
     close(file: string) {
-      write('close', { file })
+      write("close", { file });
     },
     /** The text an editor would show when hovering over the text, with spaces tidied up. */
     async hover(file: string, text: string): Promise<string | undefined> {
-      const { body } = await request('quickinfo', locate(file, text))
-      return body?.displayString.replace(/\s+/g, ' ')
+      const { body } = await request("quickinfo", locate(file, text));
+      return body?.displayString.replace(/\s+/g, " ");
     },
     async documentation(file: string, text: string): Promise<string | undefined> {
-      return (await request('quickinfo', locate(file, text))).body?.documentation
+      return (await request("quickinfo", locate(file, text))).body?.documentation;
     },
     /** What an editor would suggest after the end of the text, which should end in a dot. */
     async completions(file: string, text: string): Promise<string[]> {
-      const { line, offset } = locate(file, text)
-      const { body } = await request('completionInfo', { file, line, offset })
-      return (body?.entries ?? []).map((entry: { name: string }) => entry.name)
+      const { line, offset } = locate(file, text);
+      const { body } = await request("completionInfo", { file, line, offset });
+      return (body?.entries ?? []).map((entry: { name: string }) => entry.name);
     },
     async diagnostics(file: string): Promise<string[]> {
-      const { body } = await request('semanticDiagnosticsSync', { file })
-      return (body ?? []).map((diagnostic: { text: string, start: { line: number } }) => `${diagnostic.start.line}: ${diagnostic.text}`)
+      const { body } = await request("semanticDiagnosticsSync", { file });
+      return (body ?? []).map(
+        (diagnostic: { text: string; start: { line: number } }) => `${diagnostic.start.line}: ${diagnostic.text}`,
+      );
     },
     /** Answers once tsserver has dealt with everything so far, and shows that it is still running. */
     async ping() {
-      return (await request('status', {})).success as boolean
+      return (await request("status", {})).success as boolean;
     },
     log() {
-      return fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf-8') : ''
+      return fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf-8") : "";
     },
     hasExited: () => exited,
-  }
+  };
 }
 
 const PROJECT_TSCONFIG = {
-  target: 'es2022',
-  module: 'esnext',
-  moduleResolution: 'bundler',
+  target: "es2022",
+  module: "esnext",
+  moduleResolution: "bundler",
   strict: true,
   noEmit: true,
-  lib: ['es2022'],
-  types: ['node', 'google-apps-script'],
-}
+  lib: ["es2022"],
+  types: ["node", "google-apps-script"],
+};
 
 export interface UserProjectOptions {
   /** Files to write, keyed by path relative to the project. */
-  files: Record<string, string>
+  files: Record<string, string>;
   /** The plugin's entry in tsconfig.json, apart from its name. */
-  pluginConfig?: Record<string, unknown>
+  pluginConfig?: Record<string, unknown>;
   /** Fields of tsconfig.json other than compilerOptions. */
-  tsconfig?: Record<string, unknown>
+  tsconfig?: Record<string, unknown>;
 }
 
 /** A project set up the way the README describes. Packages come from this repo, and it can use the plugin by way of them. */
-export function createUserProject({ files, pluginConfig = { 'apps-script-directory': './gas_files' }, tsconfig = {} }: UserProjectOptions) {
+export function createUserProject({
+  files,
+  pluginConfig = { "apps-script-directory": "./gas_files" },
+  tsconfig = {},
+}: UserProjectOptions) {
   const dir = createGasProject({
     ...files,
-    'tsconfig.json': JSON.stringify({
-      compilerOptions: { ...PROJECT_TSCONFIG, plugins: [{ name: 'typescript-plugin-tgas-local', ...pluginConfig }] },
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: { ...PROJECT_TSCONFIG, plugins: [{ name: "typescript-plugin-tgas-local", ...pluginConfig }] },
       ...tsconfig,
     }),
-  })
-  fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(dir, 'node_modules'))
-  return dir
+  });
+  fs.symlinkSync(path.join(REPO_ROOT, "node_modules"), path.join(dir, "node_modules"));
+  return dir;
 }
 
 export function usingGasRequire(...lines: string[]) {
-  return ["import { gasRequire } from 'tgas-local'", "import { vi } from 'vitest'", ...lines, ''].join('\n')
+  return ["import { gasRequire } from 'tgas-local'", "import { vi } from 'vitest'", ...lines, ""].join("\n");
 }

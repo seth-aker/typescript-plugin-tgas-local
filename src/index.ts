@@ -1,3 +1,3 @@
 import { createLanguageServicePlugin } from "./createPlugin";
 
-export = createLanguageServicePlugin()
+export = createLanguageServicePlugin();

@@ -1,10 +1,10 @@
-function helloWorld (){
-  return "Hello Plugin"
+function helloWorld() {
+  return "Hello Plugin";
 }
 function gasPredictionFunction() {
-  return ""
+  return "";
 }
 function breadCrumb() {
-  UrlFetchApp.fetch('hello')
-  return 1
+  UrlFetchApp.fetch("hello");
+  return 1;
 }
