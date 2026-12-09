@@ -2,32 +2,38 @@
 A typescript language server plugin to improve the experience for developing Google Apps Scripts (GAS) locally with typescript. This plugin hooks into the typescript languageServiceHost and injects a virtual type declaration file based on the source directory of your GAS files.
 
 ## Installation
-1. Install the plugin and dependancies:
+1. Install the plugin and dependencies:
 ```
 pnpm install -D typescript-plugin-tgas-local tgas-local @types/google-apps-script @types/node typescript@~6.0.3
 ```
 > **TypeScript 7 is not supported.** TypeScript 7 has no language service plugin API, and it ignores the `plugins` setting without any error. Use TypeScript 6.0 in your editor.
 
-2. Add the following fields to your tsconfig.json
+2. Add the following fields to the `compilerOptions` in your tsconfig.json. TypeScript ignores `plugins` anywhere else, without any error.
 ```json
 {
-  // ...rest of your compilerOptions
-  // TypeScript 6 no longer includes @types packages automatically
-  "types": ["node", "google-apps-script"],
-  "plugins": [
-    {
-      "name": "typescript-plugin-tgas-local",
-      "apps-script-directory": "./PATH_TO_YOUR_GAS_FILES"
-    }
-  ]
+  "compilerOptions": {
+    // ...the rest of your compilerOptions
+    // TypeScript 6 no longer includes @types packages automatically
+    "types": ["node", "google-apps-script"],
+    "plugins": [
+      {
+        "name": "typescript-plugin-tgas-local",
+        "apps-script-directory": "./PATH_TO_YOUR_GAS_FILES"
+      }
+    ]
+  }
 }
 ```
 3. **Important!** If using VSCode, set your workspace settings to use the locally installed version of typescript. In this file: `project_root/.vscode/settings.json`
 ```json
 {
-  "typescript.tsdk": "node_modules\\typescript\\lib"
+  "typescript.tsdk": "node_modules/typescript/lib",
+  "typescript.enablePromptUseWorkspaceTsdk": true
 }
 ```
+Then open a TypeScript file and choose **Use Workspace Version** when VSCode asks, or run **TypeScript: Select TypeScript Version** from the command palette. Setting `typescript.tsdk` on its own does not switch versions, and VSCode's built-in TypeScript will not load the plugin.
+
+> **The plugin only runs in your editor.** `tsc`, and anything else that type checks from the command line such as a CI build, ignores language service plugins. There, `gasRequire()` returns `any`, so type errors in your tests will not fail the build.
 ## Mocks and types
 `gasRequire()` only includes a service in its return type if you pass a mock for it, because that is what exists when your tests run. `Logger`, `console` and `MimeType` are always included, because tgas-local provides them.
 ```ts

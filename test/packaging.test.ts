@@ -120,7 +120,9 @@ describe('the README', () => {
     const { config, error } = ts.parseConfigFileTextToJson('tsconfig.json', block)
     expect(error).toBeUndefined()
 
-    const [pluginConfig] = config.plugins as Array<{ name: string } & Record<string, unknown>>
+    // TypeScript only reads plugins from compilerOptions, and ignores them anywhere else without an error.
+    expect(config.plugins).toBeUndefined()
+    const [pluginConfig] = config.compilerOptions.plugins as Array<{ name: string } & Record<string, unknown>>
     expect(pluginConfig!.name).toBe(packedManifest.name)
     const setting = Object.keys(pluginConfig!).find(key => key !== 'name')!
     const dir = createUserProject({
