@@ -9,11 +9,20 @@ const DEBOUNCE_MS = 500
 export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
   return function init(modules: {typescript: typeof ts}) {
     const { typescript: _ts } = modules
+    // getExternalFiles has no access to the plugin config, so remember which projects were set up.
+    const enabledProjects = new WeakSet<ts.server.Project>()
     const plugin: ts.server.PluginModule = {
       create(info) {
         const logger = new Logger(info.project.projectService.logger)
         logger.info("Plugin initializing!")
         const { project, languageService, languageServiceHost, config } = info;
+        // "apps_script_directory" is the older spelling, kept so that existing configs still work.
+        const appsScriptDirectory: unknown = config["apps-script-directory"] ?? config.apps_script_directory
+        if(typeof appsScriptDirectory !== "string" || appsScriptDirectory.length === 0) {
+          logger.info(`Plugin disabled: set "apps-script-directory" in the plugin's tsconfig.json entry to the path of your GAS files.`)
+          return languageService
+        }
+        enabledProjects.add(project)
         const compilerOptions = languageServiceHost.getCompilationSettings()
         const proxy: ts.LanguageService = Object.create(null);
 
@@ -24,9 +33,9 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
           proxy[key] = (...args: Array<{}>) => x.apply(languageService, args)
         }
         // logger.info(`config: ${JSON.stringify(config)}`)
-        const gasDir = path.join(project.getCurrentDirectory(), config.apps_script_directory)
+        const gasDir = path.join(project.getCurrentDirectory(), appsScriptDirectory)
         const virtualDTSFilePath = ts.server.toNormalizedPath(path.join(project.getCurrentDirectory(), VIRTUAL_FILE_NAME))
-        const virtualFileManager = new VirtualDTSFileManager(compilerOptions, gasDir, virtualDTSFilePath, project.getCurrentDirectory(), logger)
+        const virtualFileManager = new VirtualDTSFileManager(compilerOptions, gasDir, virtualDTSFilePath, logger)
         
         const origGetScriptSnapshot = languageServiceHost.getScriptSnapshot.bind(languageServiceHost);
         const origReadFile = languageServiceHost.readFile.bind(languageServiceHost);
@@ -100,6 +109,8 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
         return proxy
       },
       getExternalFiles(project: ts.server.Project) {
+        if(!enabledProjects.has(project)) return []
+
         const virtualDTSFile = ts.server.toNormalizedPath(path.resolve(project.getCurrentDirectory(), VIRTUAL_FILE_NAME))
         
         loadFile(project, virtualDTSFile)

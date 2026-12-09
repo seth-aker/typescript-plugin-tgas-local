@@ -6,6 +6,9 @@
   "scripts": {
     "clean": "rimraf --glob ./lib/**/* ./tsconfig.tsbuildinfo",
     "build": "pnpm run clean && tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc -p test/tsconfig.json",
     "prepack": "pnpm run build"
   },
   "files": [
@@ -24,13 +27,16 @@
     "url": "https://github.com/seth-aker/typescript-plugin-tgas-local"
   },
   "license": "MIT",
-  "packageManager": "pnpm@10.20.0",
-  "dependencies": {
-    "tgas-local": "^1.0.6",
-    "typescript": "^5.9.3"
+  "packageManager": "pnpm@12.28.0",
+  "peerDependencies": {
+    "tgas-local": "^2.0.0",
+    "typescript": ">=6.0.0 <6.1.0"
   },
   "devDependencies": {
-    "@types/node": "^20.19.25",
-    "rimraf": "^6.1.0"
+    "@types/node": "^24.19.4",
+    "rimraf": "^6.1.4",
+    "tgas-local": "^2.0.0",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
   }
 }

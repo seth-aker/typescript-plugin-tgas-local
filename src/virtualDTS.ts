@@ -22,16 +22,13 @@ export class VirtualDTSFileManager {
   private _virtualFileVersion: number = 0;
   private _virtualFileContents: string = ""
   private _virtualFileSnapshot!: ts.IScriptSnapshot
-  private _GLOBAL_MOCKS_KEYS: string[]
-  private _usedMocksKeys: Set<string> = new Set<string>()
 
-  constructor(compilerOptions: ts.CompilerOptions, gasFilesDir: string, virtualDTSFilePath: string, projectDir: string, logger: Logger) {
+  constructor(compilerOptions: ts.CompilerOptions, gasFilesDir: string, virtualDTSFilePath: string, logger: Logger) {
     this._compilerOptions = {...compilerOptions, allowJs: true};
     this._gasFilesDir = gasFilesDir
     this._logger = logger
     this._symbolMap = new Map<string, ISymbolInfo>()
     this._virtualDTSFilePath = virtualDTSFilePath
-    this._GLOBAL_MOCKS_KEYS = this.getGlobalMocksKeys(projectDir)
     this.updateFile()
   }
   updateFile() {
@@ -67,7 +64,6 @@ export class VirtualDTSFileManager {
   }
   private populateSymbolMap() {
     this._symbolMap.clear()
-    this._usedMocksKeys.clear()
     const programFiles = this._gasProgram.getSourceFiles()
     // TODO: Figure out how to get this caching so this isn't as expensive
     const files = this.getDirFileNames(this._gasFilesDir)
@@ -100,15 +96,24 @@ declare module 'tgas-local' {
   interface GasGlobals {
   ${props.join("\n")}
   }
-  type IGasRequireReturn = GasGlobals & Required<Pick<IGlobalMocksObject, "${Array.from(this._usedMocksKeys).join('" | "')}">>
+  /** The services tgas-local always provides, whether or not they are mocked. */
+  interface GasDefaultMocks {
+    Logger: GoogleAppsScript.Base.Logger
+    console: Console
+    MimeType: GoogleAppsScript.Base.MimeType
+  }
+  /** Your GAS globals, the default mocks, and only the services passed in as mocks. */
+  type IGasRequireReturn<TMocks extends IGlobalMocksObject = {}> = GasGlobals & Omit<GasDefaultMocks, keyof TMocks> & TMocks
   /**
    * Overrides the default 'gasRequire' function signature.
    * Instead of returning 'any', it now returns the strongly-typed
    * 'IGasRequireReturn' interface, enabling full autocompletion and type-checking.
    *
-   * @param path The path to the directory of GAS files.
+   * @param directory The path to the directory of GAS files.
+   * @param globalMocks The services to mock. Only these are available on the returned object.
    */
-  function gasRequire(directory: string, globalMocks?: IGlobalMocksObject, options?: IGasOptions): IGasRequireReturn
+  function gasRequire(directory: string, globalMocks?: undefined, options?: IGasOptions): IGasRequireReturn
+  function gasRequire<TMocks extends IGlobalMocksObject>(directory: string, globalMocks?: TMocks, options?: IGasOptions): IGasRequireReturn<TMocks>
 }
 `
     this._logger.info(`Generated virtual file content: \n${fileContent}`)
@@ -146,13 +151,6 @@ declare module 'tgas-local' {
         }
         this._symbolMap.set(name, { name, typeString, documentation, fileName, textSpan, kind })
       }
-      // Check which IGlobalMocksObject keys are being used
-      const nodeText = node.getText()
-      this._GLOBAL_MOCKS_KEYS.forEach((key) => {
-        if(nodeText.includes(key)) {
-          this._usedMocksKeys.add(key)
-        }
-      })
     }
     private generateJsDocString(symbol: ts.Symbol) {
       const tags = symbol.getJsDocTags(this._checker)
@@ -190,43 +188,6 @@ declare module 'tgas-local' {
         return files
       } catch (err) {
         this._logger.info(`An error occured accessing directory: ${dir}. Error: ${err}`)
-        return []
-      }
-    }
-    private getGlobalMocksKeys(projectDir: string): string[] {
-      try {
-        const globalMocksFile = fs.readFileSync(path.resolve(projectDir,"node_modules/tgas-local/lib/types/globalMocks.d.ts"), 'utf-8') 
-        const globalMocksKeys: string[] = []
-
-        const startIndex = globalMocksFile.indexOf("IGlobalMocksObject")
-        if(startIndex === -1) {
-          throw new Error("Could not find 'IGlobalMocksObject' in file")
-        }
-        const endIndex = globalMocksFile.indexOf("}", startIndex);
-        if(endIndex === -1) {
-          throw new Error("Error: IGlobalMocksObject appears to be malformed")
-        }
-
-        for(const eachString of globalMocksFile.substring(startIndex, endIndex + 1).split(":")) {
-          if(eachString.includes('}')) {
-            break
-          }
-          const strings = eachString.split(" ")
-          const key = strings[strings.length - 1]!
-          if(key?.includes("?")) {
-            globalMocksKeys.push(key.substring(0, key.length - 1))
-          } else {
-            globalMocksKeys.push(key)
-          }
-        }
-        return globalMocksKeys
-      } catch (err) {
-        // bubble up to find it in node modules
-        const keys = this.getGlobalMocksKeys(path.resolve(projectDir, ".."))
-        if(keys.length > 0) {
-          return keys
-        }
-        this._logger.info(`An error occured attempting to parse tgas-local file: globalMocks.d.ts. ${err}`)
         return []
       }
     }

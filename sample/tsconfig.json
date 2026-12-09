@@ -4,13 +4,15 @@
     "module": "commonjs",
     "rootDir": ".",
     "strict": true,
+    "lib": ["es2022"],
+    "types": ["node", "google-apps-script"],
     "esModuleInterop": true,
     "composite": true,
     "preserveSymlinks": false,
     "plugins": [
       {
         "name": "typescript-plugin-tgas-local",
-        "apps_script_directory": "./gas_files"
+        "apps-script-directory": "./gas_files"
       }
     ]
   }

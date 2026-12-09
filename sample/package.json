@@ -10,9 +10,11 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "tgas-local": "^1.0.6",
-    "typescript": "^5.9.3",
+    "@types/google-apps-script": "^2.0.18",
+    "@types/node": "^24.19.4",
+    "tgas-local": "^2.0.0",
+    "typescript": "~6.0.3",
     "typescript-plugin-tgas-local": "file:..",
-    "vitest": "^4.0.8"
+    "vitest": "^5.1.2"
   }
 }
