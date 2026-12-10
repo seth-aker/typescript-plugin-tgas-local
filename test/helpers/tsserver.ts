@@ -35,6 +35,23 @@ export interface TsServerOptions {
 
 export type TsServer = ReturnType<typeof startTsServer>;
 
+interface FileSpan {
+  file: string;
+  start: { line: number; offset: number };
+  end: { line: number; offset: number };
+}
+/** A place navigation leads to: the file, and the text it selects there. */
+export interface NavigationTarget {
+  file: string;
+  text: string;
+}
+function toNavigationTarget({ file, start, end }: FileSpan): NavigationTarget {
+  const lines = fs.existsSync(file) ? fs.readFileSync(file, "utf-8").split("\n") : [];
+  // Spans the virtual file, which only exists in memory, show up with no text.
+  const text = start.line === end.line ? (lines[start.line - 1]?.slice(start.offset - 1, end.offset - 1) ?? "") : "";
+  return { file, text };
+}
+
 /** Runs a real tsserver, which is stopped when the test ends. */
 export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [] }: TsServerOptions) {
   const logFile = path.join(createGasProject(), "tsserver.log");
@@ -105,6 +122,11 @@ export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [] }: 
     close(file: string) {
       write("close", { file });
     },
+    /** Inserts text at the start of an open file, the way an editor sends typing, without saving it. */
+    insertAtStart(file: string, newText: string) {
+      const start = { line: 1, offset: 1 };
+      write("updateOpen", { changedFiles: [{ fileName: file, textChanges: [{ start, end: start, newText }] }] });
+    },
     /** The text an editor would show when hovering over the text, with spaces tidied up. */
     async hover(file: string, text: string): Promise<string | undefined> {
       const { body } = await request("quickinfo", locate(file, text));
@@ -118,6 +140,26 @@ export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [] }: 
       const { line, offset } = locate(file, text);
       const { body } = await request("completionInfo", { file, line, offset });
       return (body?.entries ?? []).map((entry: { name: string }) => entry.name);
+    },
+    /** Where Go to Definition, or another navigation command, on the text leads. */
+    async definitions(
+      file: string,
+      text: string,
+      command: "definitionAndBoundSpan" | "definition" | "typeDefinition" | "implementation" = "definitionAndBoundSpan",
+    ): Promise<NavigationTarget[]> {
+      const { body } = await request(command, locate(file, text));
+      const definitions: FileSpan[] = (command === "definitionAndBoundSpan" ? body?.definitions : body) ?? [];
+      return definitions.map(toNavigationTarget);
+    },
+    /** Where Go to Definition on the text leads, as positions, for when the text there isn't saved. */
+    async definitionStarts(file: string, text: string): Promise<{ file: string; line: number; offset: number }[]> {
+      const { body } = await request("definitionAndBoundSpan", locate(file, text));
+      return (body?.definitions ?? []).map(({ file, start }: FileSpan) => ({ file, ...start }));
+    },
+    /** What Find All References on the text lists. */
+    async references(file: string, text: string): Promise<NavigationTarget[]> {
+      const { body } = await request("references", locate(file, text));
+      return (body?.refs ?? []).map(toNavigationTarget);
     },
     async diagnostics(file: string): Promise<string[]> {
       const { body } = await request("semanticDiagnosticsSync", { file });

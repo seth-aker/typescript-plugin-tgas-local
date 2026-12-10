@@ -75,6 +75,61 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
           return fileNames.some(isVirtualFile) ? fileNames : [...fileNames, virtualDTSFilePath];
         };
 
+        // Navigation would otherwise end in the virtual file, which the editor can't show. A result on
+        // a member of GasGlobals is sent to the GAS declaration it came from instead.
+        const toSource = <T extends ts.DocumentSpan>(span: T): T => {
+          if (!isVirtualFile(span.fileName)) return span;
+          const source = virtualFileManager.getSourceLocation(span.textSpan.start);
+          return source ? { ...span, ...source } : span;
+        };
+        /** Removes results that lead to the same place, as several in the virtual file can. */
+        const unique = <T extends ts.DocumentSpan>(spans: readonly T[]): T[] => {
+          const seen = new Set<string>();
+          return spans.filter(({ fileName, textSpan }) => {
+            const key = `${fileName}:${textSpan.start}:${textSpan.length}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+        };
+        /** Makes sure tsserver can show each result, including ones in GAS files that are outside this project. */
+        const prepareFiles = <T extends ts.DocumentSpan>(spans: T[]): T[] => {
+          for (const fileName of new Set(spans.map((span) => ts.server.toNormalizedPath(span.fileName)))) {
+            if (isVirtualFile(fileName) || project.containsFile(fileName)) continue;
+            // tsserver reads each result's text from its ScriptInfo, which a file outside the project may not have yet.
+            const scriptInfo = project.projectService.getOrCreateScriptInfoForNormalizedPath(fileName, false);
+            // And it works out lines from the copy the file's own project last parsed, which is out of date after
+            // unsaved edits until something asks that project for something.
+            for (const other of scriptInfo?.containingProjects ?? []) {
+              if (other !== project) other.updateGraph();
+            }
+          }
+          return spans;
+        };
+        function toSources<T extends ts.DocumentSpan>(spans: readonly T[]): T[];
+        function toSources<T extends ts.DocumentSpan>(spans: readonly T[] | undefined): T[] | undefined;
+        function toSources<T extends ts.DocumentSpan>(spans: readonly T[] | undefined): T[] | undefined {
+          return spans && prepareFiles(unique(spans.map(toSource)));
+        }
+
+        proxy.getDefinitionAtPosition = (fileName, position) =>
+          toSources(languageService.getDefinitionAtPosition(fileName, position));
+        proxy.getDefinitionAndBoundSpan = (fileName, position) => {
+          const result = languageService.getDefinitionAndBoundSpan(fileName, position);
+          return result?.definitions ? { ...result, definitions: toSources(result.definitions) } : result;
+        };
+        proxy.getTypeDefinitionAtPosition = (fileName, position) =>
+          toSources(languageService.getTypeDefinitionAtPosition(fileName, position));
+        proxy.getImplementationAtPosition = (fileName, position) =>
+          toSources(languageService.getImplementationAtPosition(fileName, position));
+        proxy.getReferencesAtPosition = (fileName, position) =>
+          toSources(languageService.getReferencesAtPosition(fileName, position));
+        proxy.findReferences = (fileName, position) =>
+          languageService.findReferences(fileName, position)?.map((referencedSymbol) => ({
+            definition: toSources([referencedSymbol.definition])[0]!,
+            references: toSources(referencedSymbol.references),
+          }));
+
         /** Gives tsserver the newly generated file, which also marks the project as needing an update. */
         const pushVirtualFile = () => {
           const scriptInfo = project.projectService.getScriptInfo(virtualDTSFilePath);

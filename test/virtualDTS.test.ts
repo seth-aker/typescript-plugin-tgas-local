@@ -545,3 +545,98 @@ describe("updating", () => {
     expect(snapshotText()).toBe(manager.getVirtualDTSFileContents());
   });
 });
+
+describe("source locations, for navigation", () => {
+  /** What getSourceLocation gives for the member named, as the text it points to. */
+  function locate(gasDir: string, member: string, { at = "name" }: { at?: "name" | "type" } = {}) {
+    const { manager, contents } = generateVirtualFile(gasDir);
+    const memberStart = contents.indexOf(`  ${member}: `) + 2;
+    const position = at === "name" ? memberStart : contents.indexOf(":", memberStart) + 2;
+    const source = manager.getSourceLocation(position);
+    if (!source) return undefined;
+    const text = fs.readFileSync(source.fileName, "utf-8");
+    const slice = ({ start, length }: ts.TextSpan) => text.slice(start, start + length);
+    return { file: path.basename(source.fileName), name: slice(source.textSpan), context: slice(source.contextSpan) };
+  }
+
+  test.each([
+    ["a function", "function add(a: number) { return a }", "add", "function add(a: number) { return a }"],
+    ["a const", "const NAME = 'x'", "NAME", "NAME = 'x'"],
+    ["a class", "class Thing {}", "Thing", "class Thing {}"],
+    ["an enum", "enum Color { Red }", "Color", "enum Color { Red }"],
+    ["a destructured var", "var { inner } = { inner: 1 }", "inner", "inner"],
+    ["a var inside a block", "if (true) { var nested = 1 }", "nested", "nested = 1"],
+  ])("finds %s", (_kind, source, member, context) => {
+    const gasDir = createGasProject({ "a.ts": `// leading text\n${source}` });
+
+    expect(locate(gasDir, member)).toEqual({ file: "a.ts", name: member, context });
+  });
+
+  test("finds the declaration from anywhere in the member, such as its type", () => {
+    const gasDir = createGasProject({ "a.ts": "function add(a: number) { return a }" });
+
+    expect(locate(gasDir, "add", { at: "type" })?.name).toBe("add");
+  });
+
+  test("finds the right file and member among several, with documentation between them", () => {
+    const gasDir = createGasProject({
+      "a.ts": "/** First */\nfunction first() {}",
+      "nested/b.ts": "/**\n * Second\n * @param x a number\n */\nfunction second(x: number) {}",
+    });
+
+    expect(locate(gasDir, "first")).toMatchObject({ file: "a.ts", name: "first" });
+    expect(locate(gasDir, "second")).toMatchObject({ file: "b.ts", name: "second" });
+  });
+
+  test("finds the last file's declaration of a function declared in several, which is the one GAS keeps", () => {
+    const gasDir = createGasProject({
+      "a.ts": "function twice() { return 1 }",
+      "b.ts": "function twice() { return 'b' }",
+    });
+
+    expect(locate(gasDir, "twice")).toMatchObject({ file: "b.ts", context: "function twice() { return 'b' }" });
+  });
+
+  test("finds nothing outside GasGlobals", () => {
+    const { manager, contents } = generateVirtualFile(createGasProject({ "a.ts": "function a() {}" }));
+
+    expect(manager.getSourceLocation(contents.indexOf("gasRequire"))).toBeUndefined();
+    expect(manager.getSourceLocation(contents.indexOf("Logger:"))).toBeUndefined();
+  });
+
+  test("follows edits in the editor that haven't been saved", () => {
+    const gasDir = createGasProject({ "a.ts": "function a() {}" });
+    const file = path.join(gasDir, "a.ts");
+    const open = new Map<string, ts.IScriptSnapshot>();
+    const { manager, contents } = generateVirtualFile(gasDir, undefined, (fileName) => open.get(fileName));
+    const memberPosition = contents.indexOf("  a: ") + 2;
+
+    open.set(file, ts.ScriptSnapshot.fromString("// unsaved\nfunction a() {}"));
+    expect(manager.getSourceLocation(memberPosition)?.textSpan.start).toBe("// unsaved\nfunction ".length);
+
+    open.delete(file);
+    expect(manager.getSourceLocation(memberPosition)?.textSpan.start).toBe("function ".length);
+  });
+
+  test("finds nothing for a declaration removed in the editor", () => {
+    const gasDir = createGasProject({ "a.ts": "function a() {}" });
+    const open = new Map<string, ts.IScriptSnapshot>();
+    const { manager, contents } = generateVirtualFile(gasDir, undefined, (fileName) => open.get(fileName));
+
+    open.set(path.join(gasDir, "a.ts"), ts.ScriptSnapshot.fromString("function renamed() {}"));
+
+    expect(manager.getSourceLocation(contents.indexOf("  a: ") + 2)).toBeUndefined();
+  });
+
+  test("follows changes to the GAS files", () => {
+    const gasDir = createGasProject({ "a.ts": "function a() {}" });
+    const { manager } = generateVirtualFile(gasDir);
+    fs.writeFileSync(path.join(gasDir, "a.ts"), "// moved down\n\nfunction a() {}");
+    manager.updateFile();
+    const contents = manager.getVirtualDTSFileContents();
+
+    expect(manager.getSourceLocation(contents.indexOf("  a: ") + 2)?.textSpan.start).toBe(
+      "// moved down\n\nfunction ".length,
+    );
+  });
+});

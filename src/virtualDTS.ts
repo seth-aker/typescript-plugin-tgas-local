@@ -8,8 +8,22 @@ export interface ISymbolInfo {
   typeString: string;
   documentation: string;
 }
+/** A place in a GAS file, in the form the language service uses for navigation results. */
+export interface ISourceLocation {
+  fileName: string;
+  /** The declaration's name. */
+  textSpan: ts.TextSpan;
+  /** The whole declaration. */
+  contextSpan: ts.TextSpan;
+}
 /** Called with the name and the declaration of each global the GAS files declare. */
 type DeclarationCallback = (nameNode: ts.Identifier, declaration: ts.Node) => void;
+/** Where a member of GasGlobals sits in the virtual file. */
+interface IVirtualMember {
+  start: number;
+  end: number;
+  symbolInfo: ISymbolInfo;
+}
 
 const TYPE_CHECK_FILE_NAME = "__tgas-type-check.d.ts";
 
@@ -28,9 +42,16 @@ export class VirtualDTSFileManager {
   private _virtualFileVersion: number = 0;
   private _virtualFileContents: string = "";
   private _virtualFileSnapshot!: ts.IScriptSnapshot;
+  private _virtualMembers: IVirtualMember[] = [];
+  private _declarations?: {
+    program: ts.Program;
+    /** The last declaration of each global, which is the one GAS keeps. */
+    locations: Map<string, ISourceLocation>;
+  };
 
   /**
-   * @param getOpenFile Gives the editor's text for an open file, which can be ahead of what is saved.
+   * @param getOpenFile Gives the editor's text for an open file, so that navigation matches it before it is
+   * saved. The generated types only change when updateFile is called.
    */
   constructor(
     typescript: typeof ts,
@@ -101,8 +122,42 @@ export class VirtualDTSFileManager {
   getScriptSnapshot() {
     return this._virtualFileSnapshot;
   }
+  /**
+   * Finds the GAS declaration behind a position in the virtual file, as the GAS files are now,
+   * including edits that haven't been saved.
+   * @returns undefined unless the position is on a member of GasGlobals whose declaration still exists.
+   */
+  getSourceLocation(virtualPosition: number): ISourceLocation | undefined {
+    const name = this.getMemberName(virtualPosition);
+    return name === undefined ? undefined : this.getDeclarations().locations.get(name);
+  }
+  /** The name of the member of GasGlobals at a position in the virtual file. */
+  getMemberName(virtualPosition: number): string | undefined {
+    return this._virtualMembers.find(({ start, end }) => start <= virtualPosition && virtualPosition <= end)?.symbolInfo
+      .name;
+  }
   dispose() {
     this._languageService.dispose();
+  }
+  /** Where each global is declared in the language service's current program, worked out again only when that changes. */
+  private getDeclarations() {
+    const program = this._languageService.getProgram()!;
+    if (this._declarations?.program !== program) {
+      const locations = new Map<string, ISourceLocation>();
+      // In file order, so that the last declaration of a name wins, as it does in addSymbol and in GAS.
+      this.forEachGasDeclaration(program, (nameNode, declaration) => {
+        const sourceFile = nameNode.getSourceFile();
+        const nameStart = nameNode.getStart(sourceFile);
+        const declarationStart = declaration.getStart(sourceFile);
+        locations.set(nameNode.text, {
+          fileName: sourceFile.fileName,
+          textSpan: { start: nameStart, length: nameNode.getEnd() - nameStart },
+          contextSpan: { start: declarationStart, length: declaration.getEnd() - declarationStart },
+        });
+      });
+      this._declarations = { program, locations };
+    }
+    return this._declarations;
   }
   private populateSymbolMap() {
     this._symbolMap.clear();
@@ -172,12 +227,22 @@ export class VirtualDTSFileManager {
     return diagnostic && this._ts.flattenDiagnosticMessageText(diagnostic.messageText, " ");
   }
   private generateVirtualFileContents() {
+    // The offset of each member is recorded as the lines are joined, so that navigation can find its symbol.
     const props: string[] = [];
+    const members: IVirtualMember[] = [];
+    let propsLength = 0;
+    const pushLine = (line: string) => {
+      if (props.length > 0) propsLength += "\n".length;
+      props.push(line);
+      propsLength += line.length;
+    };
     this._symbolMap.forEach((symbolInfo) => {
-      props.push(symbolInfo.documentation);
-      props.push(`  ${symbolInfo.name}: ${symbolInfo.typeString}`);
+      pushLine(symbolInfo.documentation);
+      const start = propsLength + "\n  ".length;
+      pushLine(`  ${symbolInfo.name}: ${symbolInfo.typeString}`);
+      members.push({ start, end: propsLength, symbolInfo });
     });
-    const fileContent = `
+    const beforeProps = `
 // [tgas-local-plugin] This is a virtual file generated in-memory.
 // It contains all top-level symbols from your Google Apps Script directory.
 
@@ -189,7 +254,8 @@ import type { GasValidMocks, IGasOptions } from 'tgas-local';
  */
 declare module 'tgas-local' {
   interface GasGlobals {
-  ${props.join("\n")}
+  `;
+    const afterProps = `
   }
   /** The services tgas-local always provides, whether or not they are mocked. */
   interface GasDefaultMocks {
@@ -211,6 +277,12 @@ declare module 'tgas-local' {
   function gasRequire<TMocks>(directory: string, globalMocks?: TMocks & GasValidMocks<TMocks>, options?: IGasOptions): IGasRequireReturn<TMocks>
 }
 `;
+    const fileContent = beforeProps + props.join("\n") + afterProps;
+    this._virtualMembers = members.map((member) => ({
+      ...member,
+      start: member.start + beforeProps.length,
+      end: member.end + beforeProps.length,
+    }));
     this._logger.info(`Generated virtual file content: \n${fileContent}`);
     return fileContent;
   }
