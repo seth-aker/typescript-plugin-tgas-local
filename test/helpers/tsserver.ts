@@ -1,8 +1,9 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { expect, onTestFinished, vi } from "vitest";
-import { createGasProject, REPO_ROOT } from "./gasProject";
+import os from "node:os";
+import { afterAll, beforeAll, beforeEach, expect, onTestFinished, vi } from "vitest";
+import { createGasProject, createTempDir, REPO_ROOT } from "./gasProject";
 
 export const REPO_TSSERVER = path.join(REPO_ROOT, "node_modules/typescript/lib/tsserver.js");
 
@@ -31,6 +32,11 @@ export interface TsServerOptions {
   cwd: string;
   tsserverPath?: string;
   args?: string[];
+  /**
+   * Whether the server outlives the test that starts it, to be shared by the tests in a file.
+   * See useSharedTsServer, which is the way to start one.
+   */
+  shared?: boolean;
 }
 
 export type TsServer = ReturnType<typeof startTsServer>;
@@ -52,18 +58,21 @@ function toNavigationTarget({ file, start, end }: FileSpan): NavigationTarget {
   return { file, text };
 }
 
-/** Runs a real tsserver, which is stopped when the test ends. */
-export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [] }: TsServerOptions) {
-  const logFile = path.join(createGasProject(), "tsserver.log");
+/** Runs a real tsserver, which is stopped when the test ends, unless it is shared. */
+export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [], shared = false }: TsServerOptions) {
+  const logDir = shared ? createTempDir() : createGasProject();
+  const logFile = path.join(logDir, "tsserver.log");
   const server: ChildProcessWithoutNullStreams = spawn(
     process.execPath,
     [tsserverPath, ...args, "--logVerbosity", "verbose", "--logFile", logFile],
     // A short debounce, so tests of changes on disk don't wait out the one meant for editors.
     { cwd, env: { ...process.env, TGAS_PLUGIN_DEBOUNCE_MS: "50" } },
   );
-  onTestFinished(() => {
+  const stop = () => {
     server.kill();
-  });
+    if (shared) fs.rmSync(logDir, { recursive: true, force: true });
+  };
+  if (!shared) onTestFinished(stop);
 
   let exited = false;
   let buffer = Buffer.alloc(0);
@@ -116,11 +125,30 @@ export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [] }: 
     return { file, line: before.length, offset: before.at(-1)!.length + 1 };
   };
 
+  const readLog = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf-8") : "");
+  /** Where the current test's part of the log starts, so that a shared server's log only shows this test. */
+  let logStart = 0;
+  /** The files the current test has open, which a shared server closes when the test ends. */
+  const openFiles = new Set<string>();
+  /**
+   * Closes the test's files, which drops their unsaved edits, and lets tsserver close their projects
+   * when the next test opens a file. This runs before the test's directories are removed,
+   * as the callbacks of onTestFinished run in reverse.
+   */
+  const closeOpenFiles = async () => {
+    openFiles.forEach((file) => write("close", { file }));
+    openFiles.clear();
+    if (!exited) await request("status", {});
+  };
+
   return {
     open(file: string, projectRootPath = cwd) {
+      if (shared && openFiles.size === 0) onTestFinished(closeOpenFiles);
+      openFiles.add(file);
       write("open", { file, projectRootPath });
     },
     close(file: string) {
+      openFiles.delete(file);
       write("close", { file });
     },
     /** Inserts text at the start of an open file, the way an editor sends typing, without saving it. */
@@ -199,10 +227,16 @@ export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [] }: 
     async ping() {
       return (await request("status", {})).success as boolean;
     },
+    /** What tsserver has logged during the current test. */
     log() {
-      return fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf-8") : "";
+      return readLog().slice(logStart);
+    },
+    /** Starts a new test on a shared server, which only shows the log from here on. */
+    startTest() {
+      logStart = readLog().length;
     },
     hasExited: () => exited,
+    stop,
   };
 }
 
@@ -250,11 +284,41 @@ export const PLUGIN_NOT_FOUND = "Couldn't find typescript-plugin-tgas-local";
 export const TEST_FILE = "tests/a.test.ts";
 export const VIRTUAL_FILE = "__tgas-virtual.d.ts";
 
-/** Opens a project's test file in a new tsserver. */
-export function openProject(dir: string, args: string[] = []) {
-  const server = startTsServer({ cwd: dir, args });
+/**
+ * A tsserver for the tests in a file to share, as starting one takes most of the time of a test.
+ * Each test sees only its own part of the log, and the files it opens are closed when it ends.
+ * Tests of tsserver itself staying up, or of projects closing, should have servers of their own.
+ * @returns A function giving the server, as it starts before the first test.
+ */
+export function useSharedTsServer(args: string[] = []): () => TsServer {
+  let server: TsServer | undefined;
+  const start = () => {
+    server = startTsServer({ cwd: os.tmpdir(), args, shared: true });
+  };
+  beforeAll(start);
+  beforeEach(() => {
+    // The test that was running when it exited has failed already. The rest shouldn't fail with it.
+    if (server!.hasExited()) {
+      server!.stop();
+      start();
+    }
+    server!.startTest();
+  });
+  afterAll(() => server?.stop());
+  return () => server!;
+}
+
+export interface OpenProjectOptions {
+  /** The tsserver to open it in, which is a new one by default. */
+  server?: TsServer;
+  /** The arguments to start a new tsserver with. */
+  args?: string[];
+}
+/** Opens a project's test file in a tsserver. */
+export function openProject(dir: string, { server, args = [] }: OpenProjectOptions = {}) {
+  server ??= startTsServer({ cwd: dir, args });
   const file = path.join(dir, TEST_FILE);
-  server.open(file);
+  server.open(file, dir);
   return { server, file, dir };
 }
 export function untilHover(server: TsServer, file: string, text: string, expected: RegExp) {
@@ -288,8 +352,8 @@ const NAVIGATION_FILES = {
     "export const sum = gLib.add(3, 4)",
   ),
 };
-export function openNavigationProject(tsconfig: Record<string, unknown> = {}) {
-  const project = openProject(createUserProject({ files: NAVIGATION_FILES, tsconfig }));
+export function openNavigationProject(server: TsServer, tsconfig: Record<string, unknown> = {}) {
+  const project = openProject(createUserProject({ files: NAVIGATION_FILES, tsconfig }), { server });
   return {
     ...project,
     gasFile: path.join(project.dir, "gas_files/a.ts"),

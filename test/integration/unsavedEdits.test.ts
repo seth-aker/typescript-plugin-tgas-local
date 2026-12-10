@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import { describe, expect, test } from "vitest";
-import { openNavigationProject } from "../helpers/tsserver";
+import { openNavigationProject, useSharedTsServer } from "../helpers/tsserver";
+
+const tsserver = useSharedTsServer();
 
 describe.each([
   ["in the project", {}],
   ["left out of the project", { include: ["tests"] }],
 ])("types after unsaved edits to GAS files, with GAS files %s", (_name, tsconfig) => {
   test("a rename from a test leaves no errors in the test before anything is saved", async () => {
-    const { server, file, gasFile, otherGasFile } = openNavigationProject(tsconfig);
+    const { server, file, gasFile, otherGasFile } = openNavigationProject(tsserver(), tsconfig);
     server.open(gasFile);
     server.open(otherGasFile);
     const saved = fs.readFileSync(gasFile, "utf-8");
@@ -21,7 +23,7 @@ describe.each([
   });
 
   test("a new function typed into a GAS file is offered in tests before it is saved", async () => {
-    const { server, file, gasFile } = openNavigationProject(tsconfig);
+    const { server, file, gasFile } = openNavigationProject(tsserver(), tsconfig);
     server.open(gasFile);
     await server.hover(file, "gLib.add");
 

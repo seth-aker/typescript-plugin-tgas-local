@@ -29,8 +29,7 @@ export function listFixtures(): string[] {
  * @returns The absolute path of the directory.
  */
 export function createGasProject(files: Record<string, string> = {}): string {
-  // realpath because the plugin compares paths that TypeScript has resolved.
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tgas-plugin-test-")));
+  const dir = createTempDir();
   onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   for (const [relativePath, contents] of Object.entries(files)) {
@@ -39,4 +38,10 @@ export function createGasProject(files: Record<string, string> = {}): string {
     fs.writeFileSync(filePath, contents);
   }
   return dir;
+}
+
+/** A new temporary directory, which is left for the caller to remove. */
+export function createTempDir(): string {
+  // realpath because the plugin compares paths that TypeScript has resolved.
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tgas-plugin-test-")));
 }

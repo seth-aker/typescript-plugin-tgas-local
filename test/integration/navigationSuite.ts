@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { GAS_AND_TEST, openNavigationProject, sorted, VIRTUAL_FILE } from "../helpers/tsserver";
+import { GAS_AND_TEST, openNavigationProject, sorted, VIRTUAL_FILE, useSharedTsServer } from "../helpers/tsserver";
 
 /** Navigation from a test, run in a file per tsconfig so that the two can run in parallel. */
 export function describeNavigation(name: string, tsconfig: Record<string, unknown>) {
   describe(`navigation, with GAS files ${name}`, () => {
-    const openForSetup = () => openNavigationProject(tsconfig);
+    const tsserver = useSharedTsServer();
+    const openForSetup = () => openNavigationProject(tsserver(), tsconfig);
 
     test("Go to Definition leads to the GAS declaration", async () => {
       const { server, file, gasFile } = openForSetup();

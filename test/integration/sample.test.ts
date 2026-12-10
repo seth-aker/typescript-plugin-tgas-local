@@ -31,11 +31,9 @@ describe("in this repo, with an editor's arguments", () => {
 
 describe("the second server an editor runs for quick answers while a project loads", () => {
   test("stays up with the plugin configured", async () => {
-    const { server, file } = openProject(createUserProject({ files: GAS_AND_TEST }), [
-      "--serverMode",
-      "partialSemantic",
-      ...EDITOR_ARGS,
-    ]);
+    const { server, file } = openProject(createUserProject({ files: GAS_AND_TEST }), {
+      args: ["--serverMode", "partialSemantic", ...EDITOR_ARGS],
+    });
 
     await server.hover(file, "gLib.add");
 

@@ -1,5 +1,14 @@
 import { describe, expect, test, vi } from "vitest";
-import { createUserProject, GAS_AND_TEST, openProject, TEST_FILE, usingGasRequire } from "../helpers/tsserver";
+import {
+  createUserProject,
+  GAS_AND_TEST,
+  openProject,
+  TEST_FILE,
+  usingGasRequire,
+  useSharedTsServer,
+} from "../helpers/tsserver";
+
+const tsserver = useSharedTsServer();
 
 describe("errors", () => {
   test("are shown for services that are not mocked, and things that do not exist", async () => {
@@ -15,6 +24,7 @@ describe("errors", () => {
           ),
         },
       }),
+      { server: tsserver() },
     );
 
     expect(await server.diagnostics(file)).toEqual([
@@ -35,6 +45,7 @@ describe("errors", () => {
           ),
         },
       }),
+      { server: tsserver() },
     );
 
     expect(await server.diagnostics(file)).toEqual([expect.stringContaining("fetchh")]);
@@ -52,6 +63,7 @@ describe("errors", () => {
           ),
         },
       }),
+      { server: tsserver() },
     );
 
     expect(await server.diagnostics(file)).toEqual([]);

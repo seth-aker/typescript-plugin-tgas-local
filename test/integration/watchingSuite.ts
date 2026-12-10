@@ -1,12 +1,21 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
-import { createUserProject, openProject, TEST_FILE, untilHover, usingGasRequire } from "../helpers/tsserver";
+import {
+  createUserProject,
+  type OpenProjectOptions,
+  openProject,
+  TEST_FILE,
+  untilHover,
+  usingGasRequire,
+  useSharedTsServer,
+} from "../helpers/tsserver";
 
 /** Updates after changes on disk, run in a file per set of arguments so that the two can run in parallel. */
 export function describeWatching(name: string, args: string[]) {
   describe(`changes to GAS files, with ${name}`, () => {
-    function openWatched() {
+    const tsserver = useSharedTsServer(args);
+    function openWatched(options: OpenProjectOptions = { server: tsserver() }) {
       const opened = openProject(
         createUserProject({
           files: {
@@ -20,7 +29,7 @@ export function describeWatching(name: string, args: string[]) {
             ),
           },
         }),
-        args,
+        options,
       );
       return { ...opened, gasDir: path.join(opened.dir, "gas_files") };
     }
@@ -65,7 +74,8 @@ export function describeWatching(name: string, args: string[]) {
     });
 
     test("do not stop tsserver if the whole directory is deleted", async () => {
-      const { server, file, gasDir } = openWatched();
+      // A server of its own, as this checks that the server stays up.
+      const { server, file, gasDir } = openWatched({ args });
       await server.hover(file, "gLib.editable");
 
       fs.rmSync(gasDir, { recursive: true });
