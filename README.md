@@ -18,6 +18,7 @@ pnpm install -D typescript-plugin-tgas-local tgas-local @types/google-apps-scrip
 {
   "compilerOptions": {
     // ...the rest of your compilerOptions
+
     // TypeScript 6 no longer includes @types packages automatically
     "types": ["node", "google-apps-script"],
     "plugins": [
@@ -30,16 +31,17 @@ pnpm install -D typescript-plugin-tgas-local tgas-local @types/google-apps-scrip
 }
 ```
 
-3. **Important!** If using VSCode, set your workspace settings to use the locally installed version of typescript. In this file: `project_root/.vscode/settings.json`
+3. **Important!** Some editors (including VSCode) bundle their own versions of Typescript, and don't automatically load this plugin. Ensure your workspace is configured to use the locally installed version of Typescript. For VSCode, this should be set your .vscode/settings.json file:
 
 ```json
 {
-  "typescript.tsdk": "node_modules/typescript/lib",
-  "typescript.enablePromptUseWorkspaceTsdk": true
+  // [project_root]/.vscode/settings.json
+  "js/ts.tsdk.path": "node_modules/typescript/lib",
+  "js/ts.tsdk.promptToUseWorkspaceVersion": true
 }
 ```
 
-Then open a TypeScript file and choose **Use Workspace Version** when VSCode asks, or run **TypeScript: Select TypeScript Version** from the command palette. Setting `typescript.tsdk` on its own does not switch versions, and VSCode's built-in TypeScript will not load the plugin.
+Then open a TypeScript file and choose **Allow** when VSCode asks whether to use the workspace Typescript version, or run **TypeScript: Select TypeScript Version** from the command palette. Setting `js/ts.tsdk.path` on its own does not switch versions, and VSCode's built-in TypeScript will not load the plugin.
 
 > **The plugin only runs in your editor.** `tsc`, and anything else that type checks from the command line such as a CI build, ignores language service plugins. There, `gasRequire()` returns `any`, so type errors in your tests will not fail the build.
 
