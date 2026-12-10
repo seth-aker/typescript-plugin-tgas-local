@@ -124,6 +124,7 @@ describe("hints", () => {
 
 const NAVIGATION_FILES = {
   ...GAS_AND_TEST,
+  "gas_files/b.ts": "function useAdd() { return add(1, 2) }\nfunction shadow() { const add = 1; return add }",
   [TEST_FILE]: usingGasRequire(
     `const gLib = gasRequire('./gas_files')`,
     "gLib.add(1, 2)",
@@ -136,7 +137,12 @@ function openNavigationProject(tsconfig: Record<string, unknown> = {}) {
   return {
     ...project,
     gasFile: path.join(project.dir, "gas_files/a.ts"),
+    otherGasFile: path.join(project.dir, "gas_files/b.ts"),
   };
+}
+/** Sorted, so that lists from tsserver can be compared whatever order it gives them in. */
+function sorted<T extends { file: string; text: string }>(targets: T[]) {
+  return [...targets].sort((a, b) => a.file.localeCompare(b.file) || a.text.localeCompare(b.text));
 }
 
 describe.each([
@@ -206,6 +212,78 @@ describe.each([
       },
       { timeout: 15_000, interval: 200 },
     );
+  });
+
+  test("Find All References from a test also lists the uses in GAS files", async () => {
+    const { server, file, otherGasFile } = openForSetup();
+
+    expect(await server.references(file, "gLib.add")).toContainEqual({ file: otherGasFile, text: "add" });
+  });
+
+  test("Rename from a test changes the GAS declaration, its uses in GAS files and in tests, and nothing else", async () => {
+    const { server, file, gasFile, otherGasFile } = openForSetup();
+
+    const { canRename, locations } = await server.rename(file, "gLib.add");
+
+    expect(canRename).toBe(true);
+    expect(sorted(locations)).toEqual(
+      sorted([
+        { file: gasFile, text: "add" },
+        { file: otherGasFile, text: "add" },
+        { file, text: "add" },
+        { file, text: "add" },
+      ]),
+    );
+  });
+});
+
+describe("navigation from a GAS file, with GAS files in the project", () => {
+  test.each([
+    ["its declaration", "gas_files/a.ts", "add(a"],
+    ["a use in another GAS file", "gas_files/b.ts", "add(1, 2)"],
+  ])("Find All References from %s lists the uses in tests", async (_name, gasPath, text) => {
+    const { server, file, dir, gasFile, otherGasFile } = openNavigationProject();
+    server.open(path.join(dir, gasPath));
+
+    const references = await server.references(path.join(dir, gasPath), text);
+
+    expect(sorted(references)).toEqual(
+      sorted([
+        { file: gasFile, text: "add" },
+        { file: otherGasFile, text: "add" },
+        { file, text: "add" },
+        { file, text: "add" },
+      ]),
+    );
+  });
+
+  test("Rename from a GAS file changes the uses in tests", async () => {
+    const { server, file, gasFile, otherGasFile } = openNavigationProject();
+    server.open(gasFile);
+
+    const { canRename, locations } = await server.rename(gasFile, "add(a");
+
+    expect(canRename).toBe(true);
+    expect(sorted(locations)).toEqual(
+      sorted([
+        { file: gasFile, text: "add" },
+        { file: otherGasFile, text: "add" },
+        { file, text: "add" },
+        { file, text: "add" },
+      ]),
+    );
+  });
+
+  test("Rename of a local variable with a global's name leaves the global and the tests alone", async () => {
+    const { server, otherGasFile } = openNavigationProject();
+    server.open(otherGasFile);
+
+    const { locations } = await server.rename(otherGasFile, "add = 1");
+
+    expect(locations).toEqual([
+      { file: otherGasFile, text: "add" },
+      { file: otherGasFile, text: "add" },
+    ]);
   });
 });
 

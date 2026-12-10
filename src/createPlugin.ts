@@ -112,6 +112,40 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
           return spans && prepareFiles(unique(spans.map(toSource)));
         }
 
+        /**
+         * The GAS global a request is about, if it is about one: either something in a GAS file that refers to it,
+         * or a use of gasRequire's result, which the language service ties to the global's member of GasGlobals.
+         * The type checker sees those as two unrelated symbols, so finding everything means searching for both.
+         */
+        const getLinkedGlobal = (fileName: string, position: number, results: readonly ts.DocumentSpan[] = []) => {
+          const inGasFile = virtualFileManager.getGlobalNameAt(fileName, position);
+          if (inGasFile !== undefined) return inGasFile;
+          for (const { fileName, textSpan } of results) {
+            const member = isVirtualFile(fileName) ? virtualFileManager.getMemberName(textSpan.start) : undefined;
+            if (member !== undefined) return member;
+          }
+          return undefined;
+        };
+        /** Puts together what both searches found, leaving out the virtual file, which the editor can't show or change. */
+        const mergeLinked = <T extends ts.DocumentSpan>(gasSide: readonly T[], testSide: readonly T[]): T[] =>
+          prepareFiles(unique([...gasSide, ...testSide]).filter((span) => !isVirtualFile(span.fileName)));
+
+        const findLinkedReferences = (name: string): ts.ReferencedSymbol[] => {
+          const memberPosition = virtualFileManager.getMemberPosition(name);
+          const testSide =
+            memberPosition === undefined ?
+              []
+            : (languageService.findReferences(virtualDTSFilePath, memberPosition) ?? []);
+          const gasSide = virtualFileManager.findReferences(name);
+          const definition = gasSide[0]?.definition ?? (testSide[0] && toSource(testSide[0].definition));
+          if (!definition) return [];
+          const references = mergeLinked(
+            gasSide.flatMap((symbol) => symbol.references),
+            testSide.flatMap((symbol) => symbol.references),
+          );
+          return [{ definition: prepareFiles([definition])[0]!, references }];
+        };
+
         proxy.getDefinitionAtPosition = (fileName, position) =>
           toSources(languageService.getDefinitionAtPosition(fileName, position));
         proxy.getDefinitionAndBoundSpan = (fileName, position) => {
@@ -122,13 +156,56 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
           toSources(languageService.getTypeDefinitionAtPosition(fileName, position));
         proxy.getImplementationAtPosition = (fileName, position) =>
           toSources(languageService.getImplementationAtPosition(fileName, position));
-        proxy.getReferencesAtPosition = (fileName, position) =>
-          toSources(languageService.getReferencesAtPosition(fileName, position));
-        proxy.findReferences = (fileName, position) =>
-          languageService.findReferences(fileName, position)?.map((referencedSymbol) => ({
+        proxy.findReferences = (fileName, position) => {
+          const referencedSymbols = languageService.findReferences(fileName, position);
+          const name = getLinkedGlobal(
+            fileName,
+            position,
+            referencedSymbols?.map((symbol) => symbol.definition),
+          );
+          if (name !== undefined) return findLinkedReferences(name);
+          return referencedSymbols?.map((referencedSymbol) => ({
             definition: toSources([referencedSymbol.definition])[0]!,
             references: toSources(referencedSymbol.references),
           }));
+        };
+        proxy.getReferencesAtPosition = (fileName, position) =>
+          proxy.findReferences(fileName, position)?.flatMap((referencedSymbol) => referencedSymbol.references);
+        proxy.findRenameLocations = (
+          fileName: string,
+          position: number,
+          findInStrings: boolean,
+          findInComments: boolean,
+          preferences?: ts.UserPreferences | boolean,
+        ) => {
+          // The boolean is an older form of the same preference.
+          const userPreferences: ts.UserPreferences =
+            typeof preferences === "object" ? preferences : { providePrefixAndSuffixTextForRename: !!preferences };
+          const locations = languageService.findRenameLocations(
+            fileName,
+            position,
+            findInStrings,
+            findInComments,
+            userPreferences,
+          );
+          const name = getLinkedGlobal(fileName, position, locations);
+          if (name === undefined) return locations;
+
+          // Renaming only one side would leave the tests using a name that GAS no longer has, or the other way round.
+          const memberPosition = virtualFileManager.getMemberPosition(name);
+          const testSide =
+            memberPosition === undefined ?
+              []
+            : (languageService.findRenameLocations(
+                virtualDTSFilePath,
+                memberPosition,
+                findInStrings,
+                findInComments,
+                userPreferences,
+              ) ?? []);
+          const gasSide = virtualFileManager.findRenameLocations(name, findInStrings, findInComments, userPreferences);
+          return mergeLinked(gasSide, testSide);
+        };
 
         /** Gives tsserver the newly generated file, which also marks the project as needing an update. */
         const pushVirtualFile = () => {

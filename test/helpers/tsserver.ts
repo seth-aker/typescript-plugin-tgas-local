@@ -156,6 +156,14 @@ export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [] }: 
       const { body } = await request("definitionAndBoundSpan", locate(file, text));
       return (body?.definitions ?? []).map(({ file, start }: FileSpan) => ({ file, ...start }));
     },
+    /** Whether the text can be renamed, and every place renaming it would change. */
+    async rename(file: string, text: string): Promise<{ canRename: boolean; locations: NavigationTarget[] }> {
+      const { body } = await request("rename", { ...locate(file, text), findInStrings: false, findInComments: false });
+      const locations = (body?.locs ?? []).flatMap((group: { file: string; locs: Omit<FileSpan, "file">[] }) =>
+        group.locs.map((loc) => toNavigationTarget({ ...loc, file: group.file })),
+      );
+      return { canRename: body?.info?.canRename ?? false, locations };
+    },
     /** What Find All References on the text lists. */
     async references(file: string, text: string): Promise<NavigationTarget[]> {
       const { body } = await request("references", locate(file, text));

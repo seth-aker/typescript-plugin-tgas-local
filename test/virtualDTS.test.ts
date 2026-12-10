@@ -640,3 +640,53 @@ describe("source locations, for navigation", () => {
     );
   });
 });
+
+describe("finding globals in GAS files", () => {
+  const files = {
+    "a.ts": "function add(a: number) { return a }",
+    "b.ts": "function useAdd() { return add(1) }\nfunction shadow() { const add = 1; return add }",
+  };
+  function setup() {
+    const gasDir = createGasProject(files);
+    const { manager } = generateVirtualFile(gasDir);
+    const at = (file: string, text: string) =>
+      [path.join(gasDir, file), files[file as keyof typeof files].indexOf(text)] as const;
+    return { gasDir, manager, at };
+  }
+
+  test.each([
+    ["its declaration", "a.ts", "add(a"],
+    ["a use in another file", "b.ts", "add(1)"],
+  ])("knows the global from %s", (_name, file, text) => {
+    const { manager, at } = setup();
+
+    expect(manager.getGlobalNameAt(...at(file, text))).toBe("add");
+  });
+
+  test("doesn't take a local variable for the global with the same name", () => {
+    const { manager, at } = setup();
+
+    expect(manager.getGlobalNameAt(...at("b.ts", "add = 1"))).toBeUndefined();
+  });
+
+  test("knows nothing about a file outside the GAS directory", () => {
+    const { manager } = setup();
+
+    expect(manager.getGlobalNameAt(path.join(createGasProject({ "c.ts": "add" }), "c.ts"), 0)).toBeUndefined();
+  });
+
+  test("finds the uses of a global in every GAS file, and nowhere else", () => {
+    const { gasDir, manager } = setup();
+
+    const references = manager.findReferences("add").flatMap((symbol) => symbol.references);
+
+    expect(references.map((reference) => path.relative(gasDir, reference.fileName)).sort()).toEqual(["a.ts", "b.ts"]);
+  });
+
+  test("gives the member's position in the virtual file, which leads back to the name", () => {
+    const { manager } = setup();
+
+    expect(manager.getMemberName(manager.getMemberPosition("add")!)).toBe("add");
+    expect(manager.getMemberPosition("missing")).toBeUndefined();
+  });
+});

@@ -27,6 +27,10 @@ interface IVirtualMember {
 
 const TYPE_CHECK_FILE_NAME = "__tgas-type-check.d.ts";
 
+function declarationKey(fileName: string, nameStart: number) {
+  return `${fileName}:${nameStart}`;
+}
+
 export class VirtualDTSFileManager {
   private _ts: typeof ts;
   private _typeFormatFlags: ts.TypeFormatFlags;
@@ -47,6 +51,8 @@ export class VirtualDTSFileManager {
     program: ts.Program;
     /** The last declaration of each global, which is the one GAS keeps. */
     locations: Map<string, ISourceLocation>;
+    /** The name of every declaration of a global, keyed by declarationKey. */
+    names: Map<string, string>;
   };
 
   /**
@@ -136,6 +142,56 @@ export class VirtualDTSFileManager {
     return this._virtualMembers.find(({ start, end }) => start <= virtualPosition && virtualPosition <= end)?.symbolInfo
       .name;
   }
+  /** Where a global's member of GasGlobals starts in the virtual file. */
+  getMemberPosition(name: string): number | undefined {
+    return this._virtualMembers.find((member) => member.symbolInfo.name === name)?.start;
+  }
+  /**
+   * The global that something at a position in a GAS file refers to, whether that is its declaration or a use of it.
+   * @returns undefined for anything else, such as a local variable with the same name as a global.
+   */
+  getGlobalNameAt(fileName: string, position: number): string | undefined {
+    if (!this.isGasFile(fileName)) return undefined;
+    const { names } = this.getDeclarations();
+    for (const definition of this._languageService.getDefinitionAtPosition(fileName, position) ?? []) {
+      const name = names.get(declarationKey(definition.fileName, definition.textSpan.start));
+      if (name !== undefined) return name;
+    }
+    return undefined;
+  }
+  /**
+   * Every use of a global in the GAS files, including its declarations. Uses anywhere else are left out, like a
+   * `{@link}` in a library's documentation that TypeScript resolves to the global because nothing closer has its name.
+   */
+  findReferences(name: string): ts.ReferencedSymbol[] {
+    const location = this.getDeclarations().locations.get(name);
+    if (!location) return [];
+    return (this._languageService.findReferences(location.fileName, location.textSpan.start) ?? []).map(
+      (referencedSymbol) => ({
+        ...referencedSymbol,
+        references: referencedSymbol.references.filter((reference) => this.isGasFile(reference.fileName)),
+      }),
+    );
+  }
+  /** What renaming a global changes in the GAS files, and nowhere else, as findReferences explains. */
+  findRenameLocations(
+    name: string,
+    findInStrings: boolean,
+    findInComments: boolean,
+    preferences: ts.UserPreferences,
+  ): readonly ts.RenameLocation[] {
+    const location = this.getDeclarations().locations.get(name);
+    if (!location) return [];
+    return (
+      this._languageService.findRenameLocations(
+        location.fileName,
+        location.textSpan.start,
+        findInStrings,
+        findInComments,
+        preferences,
+      ) ?? []
+    ).filter((renameLocation) => this.isGasFile(renameLocation.fileName));
+  }
   dispose() {
     this._languageService.dispose();
   }
@@ -144,18 +200,20 @@ export class VirtualDTSFileManager {
     const program = this._languageService.getProgram()!;
     if (this._declarations?.program !== program) {
       const locations = new Map<string, ISourceLocation>();
+      const names = new Map<string, string>();
       // In file order, so that the last declaration of a name wins, as it does in addSymbol and in GAS.
       this.forEachGasDeclaration(program, (nameNode, declaration) => {
         const sourceFile = nameNode.getSourceFile();
         const nameStart = nameNode.getStart(sourceFile);
         const declarationStart = declaration.getStart(sourceFile);
+        names.set(declarationKey(sourceFile.fileName, nameStart), nameNode.text);
         locations.set(nameNode.text, {
           fileName: sourceFile.fileName,
           textSpan: { start: nameStart, length: nameNode.getEnd() - nameStart },
           contextSpan: { start: declarationStart, length: declaration.getEnd() - declarationStart },
         });
       });
-      this._declarations = { program, locations };
+      this._declarations = { program, locations, names };
     }
     return this._declarations;
   }
