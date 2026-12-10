@@ -1,7 +1,14 @@
 import fs from "node:fs";
 import { Logger } from "./logger";
 
-const DEBOUNCE_MS = 500;
+const DEFAULT_DEBOUNCE_MS = 500;
+
+/** The integration tests shorten the wait through the environment, so they don't spend most of their time in it. */
+function debounceMs(): number {
+  const fromEnv = process.env.TGAS_PLUGIN_DEBOUNCE_MS;
+  const ms = fromEnv ? Number(fromEnv) : NaN;
+  return Number.isFinite(ms) && ms >= 0 ? ms : DEFAULT_DEBOUNCE_MS;
+}
 
 export interface IDirectoryWatcher {
   dispose(): void;
@@ -33,7 +40,7 @@ export function watchDirectory(dir: string, onChange: () => void, logger: Logger
         } catch (err) {
           logger.info(`Failed to update after a change in ${dir}: ${err}`);
         }
-      }, DEBOUNCE_MS);
+      }, debounceMs());
     });
     watcher.on("error", (err) => {
       logger.info(`Stopped watching ${dir}, so hints will not update until the TS server restarts: ${err}`);

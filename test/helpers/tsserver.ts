@@ -58,7 +58,8 @@ export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [] }: 
   const server: ChildProcessWithoutNullStreams = spawn(
     process.execPath,
     [tsserverPath, ...args, "--logVerbosity", "verbose", "--logFile", logFile],
-    { cwd },
+    // A short debounce, so tests of changes on disk don't wait out the one meant for editors.
+    { cwd, env: { ...process.env, TGAS_PLUGIN_DEBOUNCE_MS: "50" } },
   );
   onTestFinished(() => {
     server.kill();
@@ -261,7 +262,7 @@ export function untilHover(server: TsServer, file: string, text: string, expecte
     async () => {
       expect(await server.hover(file, text)).toMatch(expected);
     },
-    { timeout: 15_000, interval: 200 },
+    { timeout: 15_000, interval: 50 },
   );
 }
 

@@ -67,7 +67,7 @@ export function describeNavigation(name: string, tsconfig: Record<string, unknow
           // The old position is now a blank line, so a span that didn't move would select no text.
           expect(target).toEqual({ file: gasFile, text: "add" });
         },
-        { timeout: 15_000, interval: 200 },
+        { timeout: 15_000, interval: 50 },
       );
     });
 
