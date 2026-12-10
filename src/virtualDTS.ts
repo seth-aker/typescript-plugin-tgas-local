@@ -56,8 +56,8 @@ export class VirtualDTSFileManager {
   };
 
   /**
-   * @param getOpenFile Gives the editor's text for an open file, so that navigation matches it before it is
-   * saved. The generated types only change when updateFile is called.
+   * @param getOpenFile Gives the editor's text for an open file, so that the generated types and navigation
+   * match it before it is saved.
    */
   constructor(
     typescript: typeof ts,
@@ -95,6 +95,15 @@ export class VirtualDTSFileManager {
     this._gasFileNames = new Set(files);
     this._host.setRootFileNames(files);
     this._host.invalidateDiskFiles();
+    return this.generate();
+  }
+  /**
+   * Regenerates the types if the GAS files changed in the editor since they were last generated, such as after
+   * a rename or while typing. This is cheap when nothing changed.
+   * @returns Whether the generated file changed.
+   */
+  refresh() {
+    if (this._languageService.getProgram() === this._gasProgram) return false;
     return this.generate();
   }
   /** Whether a file is one of the GAS files. */

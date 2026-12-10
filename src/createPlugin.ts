@@ -216,6 +216,14 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
           const contents = virtualFileManager.getVirtualDTSFileContents();
           scriptInfo.editContent(0, scriptInfo.getSnapshot().getLength(), contents);
         };
+        const refreshVirtualFile = () => {
+          try {
+            if (virtualFileManager.refresh()) pushVirtualFile();
+          } catch (err) {
+            // A request should still get an answer, even if one with the types from before.
+            logger.info(`Failed to update the generated types: ${err}`);
+          }
+        };
 
         const watcher = watchDirectory(
           gasDir,
@@ -233,6 +241,22 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
           virtualFileManager.dispose();
           languageService.dispose();
         };
+
+        // A request about any other file, such as a test, gets types that include unsaved edits to the GAS files,
+        // like the ones a rename makes. A request about a GAS file doesn't need them, and skipping it keeps typing
+        // there quick. When the types do change, the request already sees them, as pushVirtualFile marks the project.
+        for (const key of Object.keys(proxy) as Array<keyof ts.LanguageService>) {
+          if (key === "dispose") continue;
+          const method = proxy[key] as (...args: unknown[]) => unknown;
+          // @ts-expect-error
+          proxy[key] = (...args: unknown[]) => {
+            const [fileName] = args;
+            if (typeof fileName === "string" && !isVirtualFile(fileName) && !virtualFileManager.isGasFile(fileName)) {
+              refreshVirtualFile();
+            }
+            return method(...args);
+          };
+        }
         return proxy;
       },
       getExternalFiles(project: ts.server.Project) {

@@ -164,6 +164,25 @@ export function startTsServer({ cwd, tsserverPath = REPO_TSSERVER, args = [] }: 
       );
       return { canRename: body?.info?.canRename ?? false, locations };
     },
+    /**
+     * Renames the text and applies the edits without saving, the way an editor does.
+     * Every file the rename changes has to be open already.
+     * @returns The files it changed.
+     */
+    async applyRename(file: string, text: string, newName: string): Promise<string[]> {
+      const { body } = await request("rename", { ...locate(file, text), findInStrings: false, findInComments: false });
+      const groups: { file: string; locs: Omit<FileSpan, "file">[] }[] = body?.locs ?? [];
+      const byPosition = (a: { start: FileSpan["start"] }, b: { start: FileSpan["start"] }) =>
+        b.start.line - a.start.line || b.start.offset - a.start.offset;
+      write("updateOpen", {
+        changedFiles: groups.map((group) => ({
+          fileName: group.file,
+          // From the end backwards, so that each edit leaves the positions of the ones still to come alone.
+          textChanges: [...group.locs].sort(byPosition).map(({ start, end }) => ({ start, end, newText: newName })),
+        })),
+      });
+      return groups.map((group) => group.file);
+    },
     /** What Find All References on the text lists. */
     async references(file: string, text: string): Promise<NavigationTarget[]> {
       const { body } = await request("references", locate(file, text));
