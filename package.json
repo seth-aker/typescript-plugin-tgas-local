@@ -9,7 +9,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:types": "tsc -p test/tsconfig.json",
-    "prepack": "pnpm run build"
+    "prepack": "pnpm run test && pnpm run build"
   },
   "files": [
     "lib/**/*"
