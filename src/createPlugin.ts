@@ -75,16 +75,21 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
           return fileNames.some(isVirtualFile) ? fileNames : [...fileNames, virtualDTSFilePath];
         };
 
+        /** Gives tsserver the newly generated file, which also marks the project as needing an update. */
+        const pushVirtualFile = () => {
+          const scriptInfo = project.projectService.getScriptInfo(virtualDTSFilePath);
+          if (!scriptInfo) return;
+          logger.info(`Reloading script: ${scriptInfo.fileName}`);
+          // Not reloadFromFile, which reads the file from disk. It isn't there, so tsserver would only see a change once.
+          const contents = virtualFileManager.getVirtualDTSFileContents();
+          scriptInfo.editContent(0, scriptInfo.getSnapshot().getLength(), contents);
+        };
+
         const watcher = watchDirectory(
           gasDir,
           () => {
             logger.info("Reloading project...");
-            virtualFileManager.updateFile();
-            const scriptInfo = project.projectService.getScriptInfo(virtualDTSFilePath);
-            if (scriptInfo) {
-              logger.info(`Reloading script: ${scriptInfo.fileName}`);
-              scriptInfo.reloadFromFile();
-            }
+            if (virtualFileManager.updateFile()) pushVirtualFile();
             logger.info("Project reloaded");
           },
           logger,

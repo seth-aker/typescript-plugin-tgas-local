@@ -284,6 +284,10 @@ describe("watching for changes", () => {
     vi.useRealTimers();
   });
 
+  /** The GAS file in GAS_FILES, in the project setUp makes. */
+  const gasFile = (fake: ReturnType<typeof createFakeProject>) =>
+    path.join(fake.project.getCurrentDirectory(), "gas_files/a.ts");
+
   function setUpWatched() {
     const fake = setUp();
     const proxy = fake.create();
@@ -301,16 +305,48 @@ describe("watching for changes", () => {
     );
   });
 
-  test("rebuilds after a change, and tells tsserver to reload the file", () => {
+  test("rebuilds after a change, and gives tsserver the new file", () => {
     const { fake, update } = setUpWatched();
+    fs.writeFileSync(gasFile(fake), "function changedOnDisk() {}");
 
     onChange("change", "a.ts");
     expect(update).not.toHaveBeenCalled();
     vi.advanceTimersByTime(DEBOUNCE_MS);
 
     expect(update).toHaveBeenCalledTimes(1);
-    expect(fake.scriptInfo.reloadFromFile).toHaveBeenCalledTimes(1);
+    const contents = fake.languageServiceHost.readFile(fake.virtualFilePath)!;
+    expect(contents).toContain("changedOnDisk");
+    // Replacing all of tsserver's copy, which also tells tsserver that the project needs updating.
+    expect(fake.scriptInfo.editContent).toHaveBeenCalledWith(0, "tsserver's copy".length, contents);
     expect(fake.languageServiceHost.getScriptVersion(fake.virtualFilePath)).toBe("2");
+  });
+
+  test("gives tsserver the file again after each change, not just the first", () => {
+    const { fake } = setUpWatched();
+
+    for (const name of ["first", "second"]) {
+      fs.writeFileSync(gasFile(fake), `function ${name}() {}`);
+      onChange("change", "a.ts");
+      vi.advanceTimersByTime(DEBOUNCE_MS);
+    }
+
+    expect(fake.scriptInfo.editContent).toHaveBeenCalledTimes(2);
+    expect(fake.scriptInfo.editContent).toHaveBeenLastCalledWith(
+      0,
+      expect.any(Number),
+      expect.stringContaining("second"),
+    );
+  });
+
+  test("leaves tsserver alone after a change that changes no types", () => {
+    const { fake, update } = setUpWatched();
+
+    onChange("change", "a.ts");
+    vi.advanceTimersByTime(DEBOUNCE_MS);
+
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(fake.scriptInfo.editContent).not.toHaveBeenCalled();
+    expect(fake.languageServiceHost.getScriptVersion(fake.virtualFilePath)).toBe("1");
   });
 
   test("rebuilds once for several changes close together", () => {

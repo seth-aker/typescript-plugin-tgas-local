@@ -58,29 +58,39 @@ export class VirtualDTSFileManager {
     this._languageService = this._host.createLanguageService();
     this.updateFile();
   }
+  /**
+   * Finds the GAS files again and reads any that changed on disk, then regenerates the types.
+   * @returns Whether the generated file changed.
+   */
   updateFile() {
     const files = this.getDirFileNames(this._gasFilesDir);
     this._logger.info(`GAS file found: ${files.join("\n")}`);
     this._gasFileNames = new Set(files);
     this._host.setRootFileNames(files);
     this._host.invalidateDiskFiles();
+    return this.generate();
+  }
+  /** Whether a file is one of the GAS files. */
+  isGasFile(fileName: string) {
+    return this._gasFileNames.has(path.resolve(fileName));
+  }
+  private generate() {
     // Only the files that changed are parsed again.
     this._gasProgram = this._languageService.getProgram()!;
     this._checker = this._gasProgram.getTypeChecker();
 
     this.populateSymbolMap();
-    this.replaceUnusableTypes(files);
+    this.replaceUnusableTypes([...this._gasFileNames]);
 
-    this._virtualFileContents = this.generateVirtualFileContents();
-    this._virtualFileSnapshot = this._ts.ScriptSnapshot.fromString(this._virtualFileContents);
+    const contents = this.generateVirtualFileContents();
+    // An edit that changes no types, like most typing inside a function, leaves the version alone,
+    // so that the files using gasRequire aren't checked again for nothing.
+    if (contents === this._virtualFileContents) return false;
+    this._virtualFileContents = contents;
+    this._virtualFileSnapshot = this._ts.ScriptSnapshot.fromString(contents);
     this._virtualFileVersion++;
     this._logger.info(`Virtual file updated to version ${this._virtualFileVersion}`);
-
-    return this._virtualFileSnapshot;
-  }
-  /** Whether a file is one of the GAS files. */
-  isGasFile(fileName: string) {
-    return this._gasFileNames.has(path.resolve(fileName));
+    return true;
   }
   getVirtualDTSFileContents() {
     return this._virtualFileContents;

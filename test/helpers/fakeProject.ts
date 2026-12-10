@@ -34,6 +34,7 @@ export function createFakeProject(options: FakeProjectOptions) {
     reloadFromFile: vi.fn(),
     isScriptOpen: vi.fn(() => false),
     getSnapshot: vi.fn((): ts.IScriptSnapshot => ts.ScriptSnapshot.fromString("tsserver's copy")),
+    editContent: vi.fn((_start: number, _end: number, _newText: string) => {}),
   };
 
   const projectService = {

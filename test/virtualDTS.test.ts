@@ -510,12 +510,25 @@ describe("updating", () => {
     expect(manager.getVirtualDTSFileContents()).not.toContain("fromB");
   });
 
-  test("changes the version each time, so that the language service notices", () => {
-    const { manager } = generateVirtualFile(createGasProject({ "a.ts": "function a() {}" }));
-
+  test("changes the version when the file changes, so that the language service notices", () => {
+    const gasDir = createGasProject({ "a.ts": "function a() {}" });
+    const { manager } = generateVirtualFile(gasDir);
     expect(manager.getVirtualFileVersion()).toBe("1");
-    manager.updateFile();
+
+    fs.writeFileSync(path.join(gasDir, "a.ts"), "function b() {}");
+
+    expect(manager.updateFile()).toBe(true);
     expect(manager.getVirtualFileVersion()).toBe("2");
+  });
+
+  test("keeps the version when nothing that affects the types changed, so nothing is checked again for nothing", () => {
+    const gasDir = createGasProject({ "a.ts": "function a() { return 1 }" });
+    const { manager } = generateVirtualFile(gasDir);
+
+    fs.writeFileSync(path.join(gasDir, "a.ts"), "function a() {\n  // a comment\n  return 2\n}");
+
+    expect(manager.updateFile()).toBe(false);
+    expect(manager.getVirtualFileVersion()).toBe("1");
   });
 
   test("keeps the snapshot and the contents the same", () => {
