@@ -1,7 +1,7 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { onTestFinished } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { createGasProject, REPO_ROOT } from "./gasProject";
 
 export const REPO_TSSERVER = path.join(REPO_ROOT, "node_modules/typescript/lib/tsserver.js");
@@ -243,4 +243,59 @@ export function createUserProject({
 
 export function usingGasRequire(...lines: string[]) {
   return ["import { gasRequire } from 'tgas-local'", "import { vi } from 'vitest'", ...lines, ""].join("\n");
+}
+
+export const PLUGIN_NOT_FOUND = "Couldn't find typescript-plugin-tgas-local";
+export const TEST_FILE = "tests/a.test.ts";
+export const VIRTUAL_FILE = "__tgas-virtual.d.ts";
+
+/** Opens a project's test file in a new tsserver. */
+export function openProject(dir: string, args: string[] = []) {
+  const server = startTsServer({ cwd: dir, args });
+  const file = path.join(dir, TEST_FILE);
+  server.open(file);
+  return { server, file, dir };
+}
+export function untilHover(server: TsServer, file: string, text: string, expected: RegExp) {
+  return vi.waitFor(
+    async () => {
+      expect(await server.hover(file, text)).toMatch(expected);
+    },
+    { timeout: 15_000, interval: 200 },
+  );
+}
+
+export const GAS_AND_TEST = {
+  "gas_files/a.ts":
+    '/** Adds two numbers */\nfunction add(a: number, b: number) { return a + b }\nconst NAME = "x"\nfunction sheet() { return SpreadsheetApp.getActiveSpreadsheet() }',
+  [TEST_FILE]: usingGasRequire(
+    `const gLib = gasRequire('./gas_files')`,
+    "gLib.add",
+    "gLib.NAME",
+    "gLib.sheet",
+    "gLib.",
+  ),
+};
+
+const NAVIGATION_FILES = {
+  ...GAS_AND_TEST,
+  "gas_files/b.ts": "function useAdd() { return add(1, 2) }\nfunction shadow() { const add = 1; return add }",
+  [TEST_FILE]: usingGasRequire(
+    `const gLib = gasRequire('./gas_files')`,
+    "gLib.add(1, 2)",
+    "gLib.NAME",
+    "export const sum = gLib.add(3, 4)",
+  ),
+};
+export function openNavigationProject(tsconfig: Record<string, unknown> = {}) {
+  const project = openProject(createUserProject({ files: NAVIGATION_FILES, tsconfig }));
+  return {
+    ...project,
+    gasFile: path.join(project.dir, "gas_files/a.ts"),
+    otherGasFile: path.join(project.dir, "gas_files/b.ts"),
+  };
+}
+/** Sorted, so that lists from tsserver can be compared whatever order it gives them in. */
+export function sorted<T extends { file: string; text: string }>(targets: T[]) {
+  return [...targets].sort((a, b) => a.file.localeCompare(b.file) || a.text.localeCompare(b.text));
 }
