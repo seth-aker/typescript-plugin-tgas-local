@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/lib/tsserverlibrary";
+import type { OpenFileProvider } from "../../src/gasLanguageServiceHost";
 import { Logger } from "../../src/logger";
 import { VirtualDTSFileManager } from "../../src/virtualDTS";
 import { REPO_ROOT } from "./gasProject";
@@ -97,9 +98,13 @@ export function createTestLogger(): { logger: Logger; messages: string[] } {
 }
 
 /** Runs the plugin's generator over a directory of GAS files. */
-export function generateVirtualFile(gasDir: string, compilerOptions: ts.CompilerOptions = DEFAULT_COMPILER_OPTIONS) {
+export function generateVirtualFile(
+  gasDir: string,
+  compilerOptions: ts.CompilerOptions = DEFAULT_COMPILER_OPTIONS,
+  getOpenFile?: OpenFileProvider,
+) {
   const { logger, messages } = createTestLogger();
-  const manager = new VirtualDTSFileManager(ts, compilerOptions, gasDir, logger);
+  const manager = new VirtualDTSFileManager(ts, compilerOptions, gasDir, logger, getOpenFile);
   return { contents: manager.getVirtualDTSFileContents(), manager, messages };
 }
 

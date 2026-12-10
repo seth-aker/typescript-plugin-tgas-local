@@ -46,7 +46,10 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
           proxy[key] = (...args: Array<{}>) => x.apply(languageService, args);
         }
         const virtualDTSFilePath = getVirtualFilePath(project);
-        const virtualFileManager = new VirtualDTSFileManager(ts, compilerOptions, gasDir, logger);
+        const virtualFileManager = new VirtualDTSFileManager(ts, compilerOptions, gasDir, logger, (fileName) => {
+          const scriptInfo = project.projectService.getScriptInfo(fileName);
+          return scriptInfo?.isScriptOpen() ? scriptInfo.getSnapshot() : undefined;
+        });
         const isVirtualFile = (fileName: string) => ts.server.toNormalizedPath(fileName) === virtualDTSFilePath;
 
         const origGetScriptSnapshot = languageServiceHost.getScriptSnapshot.bind(languageServiceHost);
@@ -90,6 +93,7 @@ export function createLanguageServicePlugin(): ts.server.PluginModuleFactory {
         // tsserver calls this when it closes the project.
         proxy.dispose = () => {
           watcher.dispose();
+          virtualFileManager.dispose();
           languageService.dispose();
         };
         return proxy;

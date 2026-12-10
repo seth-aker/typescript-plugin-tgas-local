@@ -28,7 +28,13 @@ export function createFakeProject(options: FakeProjectOptions) {
   const log = (message: string) => {
     logs.push(message);
   };
-  const scriptInfo = { fileName: "scriptInfo", reloadFromFile: vi.fn() };
+  // Closed, so the plugin reads GAS files from disk.
+  const scriptInfo = {
+    fileName: "scriptInfo",
+    reloadFromFile: vi.fn(),
+    isScriptOpen: vi.fn(() => false),
+    getSnapshot: vi.fn((): ts.IScriptSnapshot => ts.ScriptSnapshot.fromString("tsserver's copy")),
+  };
 
   const projectService = {
     logger: {
